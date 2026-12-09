@@ -1,0 +1,55 @@
+# Functional Requirements
+
+**Status:** Phase 1 draft with owner-confirmed review workflow. Implementation awaits Phase 1 approval and schema inspection.
+
+## Authentication and accounts
+- **MUST:** Sign-in/sign-out with server-managed, revocable sessions and protected application/API routes.
+- **MUST:** No public registration; Admin creates and manages Member accounts through Access Control.
+- **MUST:** Store secure password hashes only; define initial Admin bootstrap, password setup/reset, disable, and session invalidation procedures before implementation.
+- **MUST:** Derive actor and role from a validated server session; never trust browser-supplied role, user ID, or recorder name.
+- **MUST:** Enforce authorization on every API path, including list, detail, export, request submit, decision, and account operations.
+
+## Role-based request and approval workflow
+- **MUST:** Members can view approved inventory and submit requests for item, supplier, receipt, and issue records.
+- **MUST:** Member submissions are persisted with `PENDING` status and have no effect on approved records, stock quantities, or posted movement reports before approval.
+- **MUST:** Admin-only review queue supports approve/decline with decision actor/time and retained history.
+- **MUST:** Declined requests can be revised and resubmitted by the submitting Member; preserve prior content and decisions as audit history.
+- **MUST:** Prevent duplicate or invalid transitions, unauthorized decisions, and Member approval attempts through server checks.
+- **MUST:** Pending issues do not reserve stock. Revalidate eligible stock and FEFO allocation when approving; insufficient stock must fail without partial effects.
+- **SHOULD:** Members see their own submissions only; confirm policy before implementation.
+- **SHOULD:** Disallow self-approval; confirm policy before implementation.
+
+## Items and suppliers
+- **MUST:** Approved catalogue supports unique item code, name, unit, optional brand, optional reorder threshold, and active/archive state.
+- **MUST:** Approved suppliers have unique normalized names and active/archive status.
+- **MUST:** Member create/revision requests for items and suppliers require Admin approval.
+- **MUST:** Members cannot directly edit or delete approved item/supplier records.
+- **MUST:** Admin may manage records; whether Admin additions are immediate or also require approval remains to be confirmed.
+
+## Dashboard
+- **MUST:** Show approved stock summaries, recent approved movements, low-stock indicators, and near-expiry/expired batches.
+- **MUST:** Alerts navigate to relevant approved item/batch/report.
+- Alert horizon and low-stock thresholds require policy confirmation.
+
+## Receipts
+- **MUST:** Capture date, item, positive whole-number quantity, unique server-generated stockroom batch ID, optional supplier batch number, optional/required-by-policy expiry, source/supplier, optional reference, server-derived recorder, and remarks.
+- **MUST:** Support multi-line receipt request; validate complete request and approve atomically.
+- **MUST:** Member receipt remains pending until approval. Approval creates batch, transaction, ledger entries, and balances atomically.
+
+## Issues
+- **MUST:** Capture issue date, item, positive whole-number quantity, destination/recipient, optional reference, server-derived requester/recorder, and remarks.
+- **MUST:** Member issue remains pending and does not reserve or deduct stock.
+- **MUST:** At Admin approval, validate current eligible quantity, allocate FEFO, and atomically commit batch deductions and immutable movement entries.
+- **MUST:** If stock is insufficient at decision time, do not partially approve or mutate balances; provide a recoverable conflict for Admin review.
+
+## Reports
+- **MUST:** Movement ledger contains Date, Item Code, Item Name, Unit, Brand, Ref., Expiry Date, Received, Issued, Item Balance, Received from / Issued to, Recorded by, Remarks.
+- **MUST:** Filter by date range, item/code, movement type, and batch/expiry; paginate and sort deterministically.
+- **MUST:** Export item lists and stock reports as spreadsheet-compatible Excel files, subject to Workers library verification.
+- **MUST:** Reports and exports show only approved/committed data and apply server-side authorization.
+
+## Data integrity and experience
+- **MUST:** Whole-number quantities, no negative balances, immutable posted movement history, correction by audited reversal, idempotent duplicate protection.
+- **MUST:** Responsive browser layouts, keyboard-operable forms/tables, visible focus, associated labels/errors.
+- **MUST:** Loading, empty, validation, error, permission-denied, conflict, and retry/recovery states on data pages.
+- **MUST:** Capture request, decision, and movement actor/time audit data.

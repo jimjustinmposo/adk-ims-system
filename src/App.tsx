@@ -1,0 +1,261 @@
+import { useEffect, useState } from 'react'
+import './App.css'
+
+type View = 'dashboard' | 'items' | 'suppliers' | 'restock' | 'issue' | 'reports' | 'access' | 'audit' | 'approvals'
+type Account = { id: number; displayName: string; email: string; role: 'ADMIN' | 'MEMBER' }
+type Product = { id: number; code: string; name: string; unit: string; brand: string; minimum: number; quantity: number }
+type Batch = { id: number; productId: number; batchId: string; supplierBatch: string; expiry: string; quantity: number }
+type Movement = { id: number; date: string; productId: number; batchId: string; type: 'RECEIVED' | 'ISSUED'; quantity: number; party: string; reference: string; recordedBy: string; remarks: string; balance: number }
+type Supplier = { id: number; name: string; active: boolean }
+type InventoryData = { products: Product[]; batches: Batch[]; movements: Movement[]; suppliers: Supplier[] }
+
+const nav: { id: View; label: string; icon: string }[] = [
+  { id: 'dashboard', label: 'Overview', icon: '◫' },
+  { id: 'items', label: 'Items', icon: '▦' },
+  { id: 'suppliers', label: 'Suppliers', icon: '♧' },
+  { id: 'restock', label: 'Restock', icon: '＋' },
+  { id: 'issue', label: 'Issue stock', icon: '↗' },
+  { id: 'reports', label: 'Reports', icon: '▤' },
+  { id: 'access', label: 'Access control', icon: '♙' },
+  { id: 'audit', label: 'Trail logs', icon: '◷' },
+  { id: 'approvals', label: 'Requests', icon: '✓' },
+]
+const pageTitle: Record<View, string> = { dashboard: 'Overview', items: 'Item catalogue', suppliers: 'Suppliers', restock: 'Receive stock', issue: 'Issue stock', reports: 'Stock reports', access: 'Create Member account', audit: 'Trail logs', approvals: 'Requests' }
+const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dubai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
+const fmtDate = (date: string) => new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Dubai', day: '2-digit', month: '2-digit', year: 'numeric' }).format(new Date(`${date}T12:00:00Z`)).replaceAll('/', '-')
+
+function App() {
+  const [account, setAccount] = useState<Account | null>(null)
+  const [setupRequired, setSetupRequired] = useState<boolean | null>(null)
+  const [authReady, setAuthReady] = useState(false)
+  const [authForm, setAuthForm] = useState({ displayName: '', email: '', password: '' })
+  const [authBusy, setAuthBusy] = useState(false)
+  const [authError, setAuthError] = useState('')
+  const [view, setView] = useState<View>('dashboard')
+  const [data, setData] = useState<InventoryData>({ products: [], batches: [], movements: [], suppliers: [] })
+  const [ready, setReady] = useState(false)
+  const [loading, setLoading] = useState(true)
+  const [message, setMessage] = useState('')
+  const [filter, setFilter] = useState('')
+  const [days, setDays] = useState('30')
+  const [issueProduct, setIssueProduct] = useState('')
+  const [issueQty, setIssueQty] = useState('')
+  const [issueParty, setIssueParty] = useState('')
+  const [receiptItems, setReceiptItems] = useState<{productId:string;quantity:string;expiry:string}[]>([{productId:'',quantity:'',expiry:''}])
+  const [supplierBatch, setSupplierBatch] = useState('')
+  const [receiveParty, setReceiveParty] = useState('')
+  const [receiveSupplier, setReceiveSupplier] = useState('')
+  const [receiptReference, setReceiptReference] = useState('')
+  const [supplierForm, setSupplierForm] = useState({ name: '' })
+  const [itemForm, setItemForm] = useState({ code: '', name: '', unit: '', brand: '', minimum: '0' })
+  const [memberForm, setMemberForm] = useState({ displayName: '', email: '', password: '' })
+  const [members, setMembers] = useState<{id:number;displayName:string;email:string;active:boolean;archivedAt:string|null;createdAt:string}[]>([])
+  const [auditEvents, setAuditEvents] = useState<{id:number;actorName:string;eventType:string;targetType:string;targetId:number|null;summary:string;createdAt:string}[]>([])
+  const [memberBusy, setMemberBusy] = useState(false)
+  const [requests, setRequests] = useState<{id:number;requesterName:string;type:string;status:string;revision:number;payload:Record<string,unknown>;itemName:string|null;itemCode:string|null;itemUnit:string|null;submittedAt:string;reviewerName:string|null;decision:string|null;note:string|null;decisionAt:string|null}[]>([])
+
+  async function loadInventory() {
+    setLoading(true)
+    try {
+      const response = await fetch('/api/inventory')
+      if (!response.ok) throw new Error('Inventory service returned an error.')
+      setData(await response.json() as InventoryData)
+      setReady(true)
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Could not load local inventory.')
+      setReady(false)
+    } finally { setLoading(false) }
+  }
+  async function loadRequests() { const response=await fetch('/api/requests');const result=await response.json() as {requests?:typeof requests;error?:{message?:string}};if(!response.ok)throw new Error(result.error?.message??'Could not load requests.');setRequests(result.requests??[]) }
+  async function submitRequest(type:'ITEM'|'RECEIPT'|'ISSUE',payload:Record<string,unknown>) { const response=await fetch('/api/requests',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type,...payload,idempotencyKey:crypto.randomUUID()})});const result=await response.json() as {error?:{message?:string}};if(!response.ok)throw new Error(result.error?.message??'Request could not be submitted.');await loadRequests() }
+  async function decideRequest(id:number,decision:'APPROVE'|'DECLINE') { const response=await fetch(`/api/requests/${id}/decision`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({decision})});const result=await response.json() as {error?:{message?:string}};if(!response.ok)throw new Error(result.error?.message??'Request decision failed.');await Promise.all([loadRequests(),loadInventory()]);setMessage(`Request ${decision.toLowerCase()}d.`) }
+  useEffect(() => {
+    void (async () => {
+      try {
+        const [status, me] = await Promise.all([fetch('/api/auth/setup-status'), fetch('/api/auth/me')])
+        const setup = await status.json() as { setupRequired: boolean }
+        setSetupRequired(setup.setupRequired)
+        if (me.ok) setAccount((await me.json() as { account: Account }).account)
+      } catch { setAuthError('Could not connect to the local account service.') }
+      finally { setAuthReady(true) }
+    })()
+  }, [])
+  useEffect(() => { if(account)void loadInventory() }, [account])
+  useEffect(() => { if(account&&view==='approvals')void loadRequests().catch(error=>setMessage(error instanceof Error?error.message:'Could not load requests.')) }, [account,view])
+  useEffect(() => {
+    if (!message) return
+    const timer = window.setTimeout(() => setMessage(''), 4500)
+    return () => window.clearTimeout(timer)
+  }, [message])
+  const totals = data.products
+
+  async function submitAuth(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault(); setAuthBusy(true); setAuthError('')
+    try {
+      const response = await fetch(setupRequired ? '/api/auth/setup' : '/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(authForm) })
+      const result = await response.json() as { account?: Account; error?: { message?: string } }
+      if (!response.ok || !result.account) throw new Error(result.error?.message ?? 'Could not sign in.')
+      setAccount(result.account); setSetupRequired(false); setAuthForm({ displayName: '', email: '', password: '' })
+    } catch (error) { setAuthError(error instanceof Error ? error.message : 'Could not sign in.') }
+    finally { setAuthBusy(false) }
+  }
+
+  if (!authReady) return <main className="auth-shell"><section className="auth-card"><div className="brand-mark">S<span>+</span></div><p>Connecting to the local account service…</p></section></main>
+  if (!account) return <main className="auth-shell"><section className="auth-card"><div className="brand-mark">S<span>+</span></div><p className="auth-kicker">STOCKROOM · LOCAL DATABASE</p><h1>{setupRequired ? 'Set up your Admin account' : 'Sign in to Stockroom'}</h1><p>{setupRequired ? 'This one-time setup creates the first Admin for this local database.' : 'Sign in to access the shared local inventory.'}</p>{authError && <div className="auth-error" role="alert">{authError}</div>}<form className="auth-form" onSubmit={submitAuth}>{setupRequired && <label className="field"><span>Display name</span><input autoComplete="name" required maxLength={120} value={authForm.displayName} onChange={e=>setAuthForm({...authForm,displayName:e.target.value})}/></label>}<label className="field"><span>Email</span><input type="email" autoComplete="email" required maxLength={254} value={authForm.email} onChange={e=>setAuthForm({...authForm,email:e.target.value})}/></label><label className="field"><span>Password {setupRequired && '(at least 6 characters)'}</span><input type="password" autoComplete={setupRequired?'new-password':'current-password'} required minLength={setupRequired?6:1} maxLength={128} value={authForm.password} onChange={e=>setAuthForm({...authForm,password:e.target.value})}/></label><button className="button primary auth-submit" disabled={authBusy}>{authBusy?'Please wait…':setupRequired?'Create Admin account':'Sign in'}</button></form><p className="auth-safety">Local development only. Do not use a password you use elsewhere.</p></section></main>
+
+  const lowStock = totals.filter((item) => item.quantity <= item.minimum)
+  const expiryCutoff = new Date(new Date(`${today()}T12:00:00Z`).getTime() + 86400000 * Number(days)).toISOString().slice(0, 10)
+  const expiring = data.batches.filter((batch) => batch.quantity > 0 && batch.expiry && batch.expiry <= expiryCutoff).sort((a, b) => a.expiry.localeCompare(b.expiry))
+  const recent = [...data.movements].sort((a, b) => b.id - a.id).slice(0, 6)
+  const getProduct = (id: number) => data.products.find((product) => product.id === id)
+  const filteredProducts = totals.filter((item) => `${item.code} ${item.name} ${item.brand}`.toLowerCase().includes(filter.toLowerCase()))
+  const filteredMovements = [...data.movements].filter((row) => { const item = getProduct(row.productId); return `${item?.code} ${item?.name} ${row.party} ${row.batchId}`.toLowerCase().includes(filter.toLowerCase()) }).sort((a, b) => b.id - a.id)
+
+  async function recordReceipt(event: React.FormEvent<HTMLFormElement>) {
+    if(!account)return
+    event.preventDefault()
+    const lines=receiptItems.map(item=>({productId:Number(item.productId),quantity:Number(item.quantity),expiry:item.expiry}))
+    if (!receiveParty.trim()||!lines.length||lines.some(line=>!getProduct(line.productId)||!Number.isSafeInteger(line.quantity)||line.quantity<1||!line.expiry)) { setMessage('Complete the shared supplier/source fields and each item, quantity, and expiry date.'); return }
+    try {
+      if(account.role==='MEMBER') { await submitRequest('RECEIPT',{items:lines,supplierId:receiveSupplier?Number(receiveSupplier):null,supplierBatch,party:receiveParty,reference:receiptReference});setMessage('Receipt request submitted for Admin review; inventory is unchanged until approval.') }
+      else { const response=await fetch('/api/receipts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({items:lines,supplierId:receiveSupplier?Number(receiveSupplier):null,supplierBatch,party:receiveParty,reference:receiptReference,date:today(),idempotencyKey:crypto.randomUUID()})});const result=await response.json() as {batches?:string[];error?:{message?:string}};if(!response.ok)throw new Error(result.error?.message??'Receipt could not be saved.')
+      await loadInventory()
+      setMessage(`Received ${lines.length} item ${lines.length===1?'line':'lines'} into batch ${result.batches?.join(', ')??'new batches'}.`)
+      }
+    } catch (error) { setMessage(error instanceof Error ? error.message : 'Receipt could not be saved.'); return }
+    setReceiptItems([{productId:'',quantity:'',expiry:''}]);setSupplierBatch('');setReceiveParty('');setReceiveSupplier('');setReceiptReference('')
+  }
+
+  async function recordIssue(event: React.FormEvent<HTMLFormElement>) {
+    if(!account)return
+    event.preventDefault()
+    const productId = Number(issueProduct), quantity = Number(issueQty), product = getProduct(Number(issueProduct))
+    const available = totals.find((item) => item.id === productId)?.quantity ?? 0
+    if (!product || !Number.isSafeInteger(quantity) || quantity < 1 || !issueParty.trim()) { setMessage('Complete the required fields using a positive whole-number quantity.'); return }
+    if (account.role==='ADMIN' && quantity > available) { setMessage(`Not enough stock. ${available} ${product.unit} currently available.`); return }
+    try {
+      if(account.role==='MEMBER') { await submitRequest('ISSUE',{productId,quantity,party:issueParty});setMessage('Issue request submitted for Admin review; inventory is unchanged until approval.') }
+      else {
+      const response = await fetch('/api/issues', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ productId, quantity, party: issueParty, date: today(), idempotencyKey: crypto.randomUUID() }) })
+      const result = await response.json() as { error?: { message?: string } }
+      if (!response.ok) throw new Error(result.error?.message ?? 'Issue could not be saved.')
+      await loadInventory()
+      }
+    } catch (error) { setMessage(error instanceof Error ? error.message : 'Issue could not be saved.'); return }
+    setIssueProduct(''); setIssueQty(''); setIssueParty('')
+    if(account.role==='ADMIN')setMessage(`Issued ${quantity} ${product.unit} using earliest eligible expiry first.`)
+  }
+
+  async function addItem(event: React.FormEvent<HTMLFormElement>) {
+    if(!account)return
+    event.preventDefault()
+    const minimum = Number(itemForm.minimum)
+    if (!itemForm.code.trim() || !itemForm.name.trim() || !itemForm.unit.trim() || !Number.isSafeInteger(minimum) || minimum < 0) { setMessage('Enter item code, item name, unit, and a whole-number minimum level.'); return }
+    if (data.products.some((product) => product.code.toLowerCase() === itemForm.code.trim().toLowerCase())) { setMessage('That item code already exists.'); return }
+    try {
+      if(account.role==='MEMBER') { await submitRequest('ITEM',{code:itemForm.code,name:itemForm.name,unit:itemForm.unit,brand:itemForm.brand,minimum});setItemForm({code:'',name:'',unit:'',brand:'',minimum:'0'});setMessage('Item request submitted for Admin review; it will appear in the catalogue only after approval.');return }
+      const response = await fetch('/api/items', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({code:itemForm.code,name:itemForm.name,unit:itemForm.unit,brand:itemForm.brand,minimum}) })
+      const result = await response.json() as { error?:{message?:string} }
+      if(!response.ok)throw new Error(result.error?.message??'Could not save this item.')
+      await loadInventory(); setItemForm({ code:'',name:'',unit:'',brand:'',minimum:'0' }); setMessage('Item saved in the local D1 database.')
+    } catch(error){setMessage(error instanceof Error?error.message:'Could not save item.')}
+  }
+
+  async function addSupplier(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const name = supplierForm.name.trim()
+    if (!name) { setMessage('Enter a supplier name.'); return }
+    try {
+      const response = await fetch('/api/suppliers', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }) })
+      const result = await response.json() as { error?: { message?: string } }
+      if (!response.ok) throw new Error(result.error?.message ?? 'Could not save supplier.')
+      await loadInventory()
+      setSupplierForm({ name: '' })
+      setMessage('Supplier saved in the local D1 database.')
+    } catch (error) { setMessage(error instanceof Error ? error.message : 'Could not save supplier.') }
+  }
+
+  async function loadMembers() {
+    const response=await fetch('/api/auth/members')
+    const result=await response.json() as {members?:typeof members;error?:{message?:string}}
+    if(!response.ok)throw new Error(result.error?.message??'Could not load Member accounts.')
+    setMembers(result.members??[])
+  }
+
+  async function createMember(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();setMemberBusy(true)
+    try {
+      const response=await fetch('/api/auth/members',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(memberForm)})
+      const result=await response.json() as {member?:{displayName:string};error?:{message?:string}}
+      if(!response.ok||!result.member)throw new Error(result.error?.message??'Could not create Member account.')
+      await loadMembers();setMemberForm({displayName:'',email:'',password:''});setMessage(`Member account created for ${result.member.displayName}. They can sign in to the shared local database.`)
+    } catch(error) {setMessage(error instanceof Error?error.message:'Could not create Member account.')}
+    finally {setMemberBusy(false)}
+  }
+
+  async function archiveMember(member:{id:number;displayName:string}) {
+    if(!window.confirm(`Archive ${member.displayName}? They will be signed out and unable to sign in.`))return
+    try {
+      const response=await fetch(`/api/auth/members/${member.id}/archive`,{method:'POST'})
+      const result=await response.json() as {error?:{message?:string}}
+      if(!response.ok)throw new Error(result.error?.message??'Could not archive Member.')
+      await loadMembers();setMessage(`${member.displayName} was archived and signed out.`)
+    }catch(error){setMessage(error instanceof Error?error.message:'Could not archive Member.')}
+  }
+
+  async function loadAuditEvents() {
+    const response=await fetch('/api/audit-events?limit=100')
+    const result=await response.json() as {events?:typeof auditEvents;error?:{message?:string}}
+    if(!response.ok)throw new Error(result.error?.message??'Could not load trail logs.')
+    setAuditEvents(result.events??[])
+  }
+
+  function exportCsv(kind: 'items' | 'movements') {
+    const rows = kind === 'items' ? filteredProducts.map((item) => [item.code, item.name, item.unit, item.brand, item.quantity, item.minimum]) : filteredMovements.map((row) => { const product = getProduct(row.productId); return [fmtDate(row.date), product?.code ?? '', product?.name ?? '', product?.unit ?? '', product?.brand ?? '', row.batchId, row.type === 'RECEIVED' ? row.quantity : '', row.type === 'ISSUED' ? row.quantity : '', row.balance, row.party, row.recordedBy, row.remarks] })
+    const headers = kind === 'items' ? ['Item Code', 'Item Name', 'Unit', 'Brand', 'Item Balance', 'Minimum Stock'] : ['Date', 'Item Code', 'Item Name', 'Unit', 'Brand', 'Stockroom Batch ID', 'Received', 'Issued', 'Item Balance', 'Received from / Issued to', 'Recorded by', 'Remarks']
+    const csv = [headers, ...rows].map((line) => line.map((value) => `"${String(value).replaceAll('"', '""')}"`).join(',')).join('\r\n')
+    const url = URL.createObjectURL(new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8' })), anchor = document.createElement('a')
+    anchor.href = url; anchor.download = `${kind === 'items' ? 'item-list' : 'stock-report'}-${today()}.csv`; anchor.click(); URL.revokeObjectURL(url)
+    setMessage('Downloaded a spreadsheet-compatible CSV file. A true .xlsx export is not implemented yet.')
+  }
+
+  return <div className="app-shell">
+    <aside className="sidebar">
+      <div className="brand"><div className="brand-mark">S<span>+</span></div><div><strong>Stockroom</strong><small>INVENTORY CONTROL</small></div></div>
+      <div className="workspace-label">WORKSPACE</div>
+      <nav aria-label="Main navigation">{nav.filter(item=>(item.id!=='access'&&item.id!=='audit')||account.role==='ADMIN').map((item) => <button key={item.id} className={`nav-item ${view === item.id ? 'active' : ''}`} onClick={() => { setView(item.id); setFilter(''); if(item.id==='access')void loadMembers().catch(error=>setMessage(error instanceof Error?error.message:'Could not load Member accounts.'));if(item.id==='audit')void loadAuditEvents().catch(error=>setMessage(error instanceof Error?error.message:'Could not load trail logs.'));if(item.id==='approvals')void loadRequests().catch(error=>setMessage(error instanceof Error?error.message:'Could not load requests.')) }}><span className="nav-icon">{item.icon}</span>{item.label}{item.id === 'restock' && <span className="nav-dot"/>}</button>)}</nav>
+      <div className="sidebar-bottom"><div className="environment"><span className="green-dot"/><div><b>Local prototype</b><small>Saved in local D1</small></div></div><div className="profile"><div className="avatar">{account.displayName.slice(0,2).toUpperCase()}</div><div><b>{account.displayName}</b><small>{account.role}</small></div><button className="more" aria-label="Sign out" onClick={async()=>{await fetch('/api/auth/logout',{method:'POST'});setAccount(null);setReady(false)}}>↪</button></div></div>
+    </aside>
+    <main className="main-area">
+      <header className="topbar"><div className="crumb">Workspace <span>/</span> <b>{pageTitle[view]}</b></div><div className="top-actions"><span className="today-label">{fmtDate(today())}</span><button className="icon-button" aria-label="Notifications">♧<i/></button><div className="avatar small-avatar">LU</div></div></header>
+      <section className="page-content">
+        <div className="page-heading"><div><div className="eyebrow">INVENTORY MANAGEMENT <span>•</span> STOCKROOM A</div><h1>{pageTitle[view]}</h1><p>{view === 'dashboard' ? 'A clear view of what is on hand, moving, and nearing expiry.' : view === 'items' ? 'Your item master and current available quantities.' : view === 'restock' ? 'Record incoming goods and create a traceable stock batch.' : view === 'issue' ? 'Issue stock using earliest eligible expiry first.' : view==='approvals'?'Review pending requests or check the status of your submissions.':'Review movement history and export inventory data.'}</p></div><div className="heading-actions">{view === 'dashboard' && <button className="button secondary" onClick={() => setView('reports')}>↗ &nbsp;View reports</button>}{view === 'items' && <button className="button primary" onClick={() => document.getElementById('new-item')?.scrollIntoView({ behavior: 'smooth' })}>＋ &nbsp;Add item</button>}{view === 'restock' && <span className="status-pill"><span className="green-dot"/>Receiving open</span>}</div></div>
+        {message && <div className="toast" role="status"><span>✓</span>{message}<button aria-label="Dismiss notification" onClick={() => setMessage('')}>×</button></div>}
+        {loading ? <div className="loading"><span className="spinner"/>Loading local inventory…</div> : !ready ? <div className="empty-state"><span className="empty-icon">!</span><b>Local database is unavailable</b><p>Initialize the local D1 database, then try again.</p><button className="button secondary" onClick={() => void loadInventory()}>Retry</button></div> : <>
+          {view === 'dashboard' && <>
+            <div className="metric-grid"><article className="metric-card"><div className="metric-top"><span>Total item types</span><span className="metric-icon blue">▦</span></div><strong>{data.products.length}</strong><small>Active catalogue items</small><div className="metric-foot blue-text">Stockroom A <span>›</span></div></article><article className="metric-card"><div className="metric-top"><span>Units on hand</span><span className="metric-icon green">▤</span></div><strong>{totals.reduce((sum, item) => sum + item.quantity, 0).toLocaleString()}</strong><small>Across {data.batches.filter((batch) => batch.quantity > 0).length} active batches</small><div className="metric-foot green-text">Local item balance <span>↗</span></div></article><article className="metric-card"><div className="metric-top"><span>Low stock</span><span className="metric-icon amber">⌁</span></div><strong>{lowStock.length.toString().padStart(2, '0')}</strong><small>At or below minimum</small><div className="metric-foot amber-text">Needs attention <span>!</span></div></article><article className="metric-card"><div className="metric-top"><span>Expiring soon</span><span className="metric-icon red">◷</span></div><strong>{expiring.length.toString().padStart(2, '0')}</strong><small>Within {days} days</small><div className="metric-foot red-text">Review expiry dates <span>›</span></div></article></div>
+            <div className="dashboard-grid"><section className="panel movement-panel"><div className="panel-heading"><div><h2>Recent movements</h2><p>Latest recorded stock activity</p></div><button className="text-button" onClick={() => setView('reports')}>All movements <span>→</span></button></div><MovementTable rows={recent} getProduct={getProduct} empty="No movements have been recorded yet."/></section><section className="panel expiry-panel"><div className="panel-heading"><div><h2>Expiry watch</h2><p>Lots approaching their date</p></div><select aria-label="Expiry window" value={days} onChange={(e) => setDays(e.target.value)}><option value="14">14 days</option><option value="30">30 days</option><option value="60">60 days</option><option value="90">90 days</option></select></div>{expiring.length ? <div className="expiry-list">{expiring.slice(0, 5).map((batch) => { const product = getProduct(batch.productId); return <div className="expiry-row" key={batch.id}><div className="expiry-symbol">◷</div><div className="expiry-info"><b>{product?.name}</b><small>{batch.batchId} · {batch.quantity} {product?.unit}</small></div><span className={`expiry-date ${batch.expiry < today() ? 'expired' : ''}`}>{fmtDate(batch.expiry)}</span></div> })}</div> : <Empty icon="✓" title="Nothing nearing expiry" text={`No active lots expire within ${days} days.`}/>}<button className="expiry-link" onClick={() => setView('reports')}>Open stock report <span>→</span></button></section></div>
+            <section className="panel stock-panel"><div className="panel-heading"><div><h2>Stock at a glance</h2><p>Current item-wide balance against minimum level</p></div><button className="text-button" onClick={() => setView('items')}>View item catalogue <span>→</span></button></div><ProductTable rows={filteredProducts.slice(0, 5)} query={filter} setQuery={setFilter}/></section>
+          </>}
+          {view === 'items' && <><section className="panel stock-panel"><div className="panel-heading"><div><h2>All items <span className="count-chip">{data.products.length}</span></h2><p>Search and review current stock by item.</p></div><button className="button secondary" onClick={() => exportCsv('items')}>⇩ &nbsp;Export list</button></div><ProductTable rows={filteredProducts} query={filter} setQuery={setFilter}/></section><section className="panel form-panel" id="new-item"><div className="panel-heading"><div><h2>{account.role==='MEMBER'?'Request a new item':'Add item'}</h2><p>{account.role==='MEMBER'?'An Admin must approve this request before the item is added.':'Catalogue changes are an Admin responsibility.'}</p></div></div><form className="form-grid" onSubmit={addItem}><Field label="Item code" required><input required maxLength={80} value={itemForm.code} onChange={(e) => setItemForm({ ...itemForm, code: e.target.value })} placeholder="e.g. MED-025"/></Field><Field label="Item name" required><input required maxLength={160} value={itemForm.name} onChange={(e) => setItemForm({ ...itemForm, name: e.target.value })} placeholder="Product name"/></Field><Field label="Unit" required><input required maxLength={80} value={itemForm.unit} onChange={(e) => setItemForm({ ...itemForm, unit: e.target.value })} placeholder="Box, pack, each…"/></Field><Field label="Brand"><input maxLength={160} value={itemForm.brand} onChange={(e) => setItemForm({ ...itemForm, brand: e.target.value })} placeholder="Optional"/></Field><Field label="Minimum stock"><input type="number" min="0" step="1" value={itemForm.minimum} onChange={(e) => setItemForm({ ...itemForm, minimum: e.target.value })}/></Field><div className="form-submit"><button className="button primary">{account.role==='MEMBER'?'Submit request':'Add item'}</button></div></form></section></>}
+          {view === 'suppliers' && <><section className="panel stock-panel"><div className="panel-heading"><div><h2>Supplier directory <span className="count-chip">{data.suppliers.length}</span></h2><p>Suppliers available for stock receipts.</p></div></div>{data.suppliers.length ? <div className="table-wrap"><table><thead><tr><th>SUPPLIER</th><th>STATUS</th></tr></thead><tbody>{data.suppliers.map((supplier) => <tr key={supplier.id}><td><div className="item-cell"><span className="item-symbol">{supplier.name.slice(0,1).toUpperCase()}</span><div><b>{supplier.name}</b><small>Supplier record #{supplier.id}</small></div></div></td><td><span className={`badge ${supplier.active ? 'good' : 'warning'}`}><i/>{supplier.active ? 'Active' : 'Inactive'}</span></td></tr>)}</tbody></table></div> : <Empty icon="♧" title="No suppliers yet" text="Add your first supplier below."/>}</section><section className="panel form-panel"><div className="panel-heading"><div><h2>Add supplier</h2><p>Supplier names must be unique.</p></div></div><form className="form-grid" onSubmit={addSupplier}><Field label="Supplier name" required><input required maxLength={160} value={supplierForm.name} onChange={(e) => setSupplierForm({ name:e.target.value })} placeholder="Company or supplier name"/></Field><div className="form-submit"><button className="button primary">＋ &nbsp;Add supplier</button></div></form></section></>}
+          {view === 'restock' && <div className="single-column"><section className="panel form-panel"><div className="panel-heading"><div><h2>{account.role==='MEMBER'?'Request a stock receipt':'New stock receipt'}</h2><p>Enter shared supplier and receiving details once, then add each item, quantity, and expiry date.</p></div><span className="required-note">* Required fields</span></div>{data.products.length ? <form className="form-grid receipt-form" onSubmit={recordReceipt}><section className="receipt-batch-details"><h3>Batch and supplier details</h3><div className="receipt-shared-grid"><Field label="Supplier"><select value={receiveSupplier} onChange={(e) => {setReceiveSupplier(e.target.value);const selected=data.suppliers.find(s=>s.id===Number(e.target.value));if(selected)setReceiveParty(selected.name)}}><option value="">Select supplier (optional)</option>{data.suppliers.filter(s=>s.active).map(s=><option key={s.id} value={s.id}>{s.name}</option>)}</select></Field><Field label="Supplier batch number"><input maxLength={120} value={supplierBatch} onChange={(e) => setSupplierBatch(e.target.value)} placeholder="Optional supplier lot ID"/></Field><Field label="Received from" required><input required maxLength={200} value={receiveParty} onChange={(e) => setReceiveParty(e.target.value)} placeholder="Supplier or source"/></Field><Field label="Receiving reference"><input maxLength={120} value={receiptReference} onChange={(e) => setReceiptReference(e.target.value)} placeholder="Inspection or delivery reference"/></Field></div></section><section className="receipt-lines"><div className="receipt-lines-heading"><div><h3>Items to receive</h3><p>Add one row for each item or expiry lot.</p></div><button type="button" className="button secondary" onClick={()=>setReceiptItems(rows=>[...rows,{productId:'',quantity:'',expiry:''}])}>＋ Add item</button></div>{receiptItems.map((item,index)=><div className="receipt-line" key={index}><div className="receipt-line-title"><b>Item {index+1}</b>{receiptItems.length>1&&<button type="button" className="text-button" aria-label={`Remove item row ${index+1}`} onClick={()=>setReceiptItems(rows=>rows.filter((_,i)=>i!==index))}>Remove</button>}</div><Field label="Item" required><select required value={item.productId} onChange={e=>setReceiptItems(rows=>rows.map((row,i)=>i===index?{...row,productId:e.target.value}:row))}><option value="">Select an item</option>{data.products.map(p=><option key={p.id} value={p.id}>{p.code} — {p.name}</option>)}</select></Field><Field label="Quantity received" required><input required type="number" min="1" step="1" value={item.quantity} onChange={e=>setReceiptItems(rows=>rows.map((row,i)=>i===index?{...row,quantity:e.target.value}:row))} placeholder="Whole number"/></Field><Field label="Expiry date" required><input required type="date" value={item.expiry} onChange={e=>setReceiptItems(rows=>rows.map((row,i)=>i===index?{...row,expiry:e.target.value}:row))}/></Field></div>)}</section><div className="form-note full-span"><span>ⓘ</span><div><b>FEFO tracking enabled</b><p>Each item/expiry row creates its own stock batch. Issues use earliest eligible expiry first.</p></div></div><div className="form-submit full-span"><button className="button primary">{account.role==='MEMBER'?'Submit receipt request':'＋ Save receipt batch'}</button></div></form> : <Empty icon="▦" title="No items available" text="Add an item before recording a receipt." action="Go to items" onAction={() => setView('items')}/>}</section></div>}
+          {view === 'issue' && <div className="single-column"><section className="panel form-panel"><div className="panel-heading"><div><h2>{account.role==='MEMBER'?'Request a stock issue':'New stock issue'}</h2><p>{account.role==='MEMBER'?'An Admin must approve this issue before stock is deducted.':'Eligible, unexpired batches are allocated by earliest expiry.'}</p></div><span className="fefo-tag">◷ &nbsp;FEFO</span></div>{data.products.length ? <form className="form-grid" onSubmit={recordIssue}><Field label="Item" required><select required value={issueProduct} onChange={(e) => setIssueProduct(e.target.value)}><option value="">Select an item</option>{data.products.map((p) => <option key={p.id} value={p.id}>{p.code} — {p.name}</option>)}</select></Field><Field label="Quantity to issue" required><input required type="number" min="1" step="1" value={issueQty} onChange={(e) => setIssueQty(e.target.value)} placeholder="Whole number"/></Field><Field label="Issued to" required><input required value={issueParty} onChange={(e) => setIssueParty(e.target.value)} placeholder="Person or department"/></Field><Field label="Issue reference"><input placeholder="Issue number (optional)"/></Field>{issueProduct && <div className="availability full-span"><span>Available now</span><b>{totals.find((item) => item.id === Number(issueProduct))?.quantity ?? 0} {getProduct(Number(issueProduct))?.unit}</b></div>}<div className="form-submit full-span"><button className="button primary">{account.role==='MEMBER'?'Submit issue request':'↗ Record issue'}</button></div></form> : <Empty icon="▦" title="No items available" text="Add an item before recording an issue." action="Go to items" onAction={() => setView('items')}/>}</section></div>}
+          {view === 'approvals' && <section className="panel stock-panel request-panel"><div className="panel-heading"><div><h2>{account.role==='ADMIN'?'Review requests':'My requests'}</h2><p>{account.role==='ADMIN'?'Approving applies the change once; declining keeps a history record without changing inventory.':'Requests stay out of shared inventory until an Admin approves them.'}</p></div><button className="button secondary" onClick={()=>void loadRequests().catch(e=>setMessage(e instanceof Error?e.message:'Could not load requests.'))}>Refresh</button></div>{requests.length?<div className="table-wrap"><table><thead><tr><th>SUBMITTED</th>{account.role==='ADMIN'&&<th>REQUESTER</th>}<th>TYPE & REQUEST DETAILS</th><th>STATUS</th><th>REVIEW</th></tr></thead><tbody>{requests.map(request=><tr key={`${request.id}-${request.revision}`}><td className="request-date">{request.submittedAt}</td>{account.role==='ADMIN'&&<td>{request.requesterName}</td>}<td className="request-detail-cell"><strong className="request-type">{request.type==='ITEM'?'New item':request.type==='RECEIPT'?'Stock receipt':request.type==='ISSUE'?'Stock issue':request.type}</strong><span className="request-item-name">{request.itemName??'Item details unavailable'}{request.itemCode&&<small>Code: {request.itemCode}{request.itemUnit?` · ${request.itemUnit}`:''}</small>}</span><div className="request-facts">{request.type==='ITEM'?<><span><b>Brand</b>{String(request.payload.brand||'—')}</span><span><b>Minimum stock</b>{String(request.payload.minimum??'—')}</span></>:<><span><b>Quantity</b>{String(request.payload.quantity??'—')}{request.itemUnit?` ${request.itemUnit}`:''}</span>{request.type==='RECEIPT'&&<span><b>Expiry</b>{String(request.payload.expiry??'—')}</span>}<span><b>{request.type==='RECEIPT'?'Received from':'Issued to'}</b>{String(request.payload.party??'—')}</span>{Boolean(request.payload.reference)&&<span><b>Reference</b>{String(request.payload.reference)}</span>}</>}</div></td><td><span className={`badge ${request.status==='APPROVED'?'good':request.status==='DECLINED'?'warning':'pending'}`}><i/>{request.status}</span></td><td className="request-review-cell">{request.status==='PENDING'&&account.role==='ADMIN'?<div className="request-actions"><button className="button primary" onClick={()=>void decideRequest(request.id,'APPROVE').catch(e=>setMessage(e instanceof Error?e.message:'Decision failed.'))}>Approve</button><button className="button secondary" onClick={()=>void decideRequest(request.id,'DECLINE').catch(e=>setMessage(e instanceof Error?e.message:'Decision failed.'))}>Reject</button></div>:request.status!=='PENDING'?<span>{request.decisionAt} · {request.reviewerName??'Admin'}{request.note?` — ${request.note}`:''}</span>:'Awaiting review'}</td></tr>)}</tbody></table></div>:<Empty icon="◷" title="No requests yet" text="Submitted requests and their decisions will appear here."/>}</section>}
+          {view === 'reports' && <section className="panel stock-panel"><div className="panel-heading"><div><h2>Movement ledger <span className="count-chip">{filteredMovements.length}</span></h2><p>Item-wide running balance with batch-level movement references.</p></div><button className="button secondary" onClick={() => exportCsv('movements')}>⇩ &nbsp;Export report</button></div><div className="toolbar"><Search value={filter} onChange={setFilter} placeholder="Search item, batch, or recipient…"/><span className="report-date">DD-MM-YYYY · Asia/Dubai</span></div><MovementTable rows={filteredMovements} getProduct={getProduct} empty="No movements match your search." showBatch/></section>}
+          {view === 'access' && account.role === 'ADMIN' && <><section className="panel form-panel"><div className="panel-heading"><div><h2>Create Member account</h2><p>Members sign in to the same shared inventory. Their stock changes must be submitted for Admin approval.</p></div></div><form className="form-grid" onSubmit={createMember}><Field label="Member display name" required><input required maxLength={120} autoComplete="name" value={memberForm.displayName} onChange={e=>setMemberForm({...memberForm,displayName:e.target.value})} placeholder="Member name"/></Field><Field label="Email" required><input required type="email" maxLength={254} autoComplete="email" value={memberForm.email} onChange={e=>setMemberForm({...memberForm,email:e.target.value})} placeholder="member@example.com"/></Field><Field label="Temporary password (6–128 characters)" required><input required type="password" minLength={6} maxLength={128} autoComplete="new-password" value={memberForm.password} onChange={e=>setMemberForm({...memberForm,password:e.target.value})} placeholder="Set a temporary password"/></Field><div className="form-note full-span"><span>ⓘ</span><div><b>Account security</b><p>Give the temporary password directly to the Member and ask them not to reuse a password from another account.</p></div></div><div className="form-submit full-span"><button className="button primary" disabled={memberBusy}>{memberBusy?'Creating…':'＋ Create Member account'}</button></div></form></section><section className="panel stock-panel"><div className="panel-heading"><div><h2>Member accounts <span className="count-chip">{members.length}</span></h2><p>Archived Members remain in history but cannot sign in.</p></div><button className="button secondary" onClick={()=>void loadMembers().catch(error=>setMessage(error instanceof Error?error.message:'Could not refresh Member list.'))}>Refresh</button></div>{members.length?<div className="table-wrap"><table><thead><tr><th>MEMBER</th><th>EMAIL</th><th>STATUS</th><th>CREATED</th><th>ACTION</th></tr></thead><tbody>{members.map(member=><tr key={member.id}><td><b>{member.displayName}</b></td><td>{member.email}</td><td><span className={`badge ${member.archivedAt?'warning':member.active?'good':'warning'}`}><i/>{member.archivedAt?'Archived':member.active?'Active':'Disabled'}</span></td><td>{member.createdAt}</td><td>{!member.archivedAt&&member.active&&<button className="button secondary" onClick={()=>void archiveMember(member)}>Archive</button>}</td></tr>)}</tbody></table></div>:<Empty icon="♙" title="No Member accounts yet" text="Create a Member account using the form above."/>}</section></>}
+          {view === 'audit' && account.role === 'ADMIN' && <section className="panel stock-panel"><div className="panel-heading"><div><h2>Administrative trail</h2><p>Recent account-management events. Passwords and session tokens are never included.</p></div><button className="button secondary" onClick={()=>void loadAuditEvents().catch(error=>setMessage(error instanceof Error?error.message:'Could not refresh trail logs.'))}>Refresh</button></div>{auditEvents.length?<div className="table-wrap"><table><thead><tr><th>DATE (UTC)</th><th>ACTOR</th><th>EVENT</th><th>DETAIL</th></tr></thead><tbody>{auditEvents.map(event=><tr key={event.id}><td className="muted-cell">{event.createdAt}</td><td>{event.actorName}</td><td><span className="movement-badge received"><i/>{event.eventType.replaceAll('_',' ')}</span></td><td>{event.summary}</td></tr>)}</tbody></table></div>:<Empty icon="◷" title="No trail events" text="Member account creation and archival events will appear here."/>}</section>}
+        </>}
+        <footer className="page-footer"><span>Stockroom <b>•</b> Local browser prototype</span><span>Reports use DD-MM-YYYY · Asia/Dubai</span></footer>
+      </section>
+    </main>
+  </div>
+}
+
+function Field({ label, required, children }: { label: string; required?: boolean; children: React.ReactNode }) { return <label className="field"><span>{label}{required && <i> *</i>}</span>{children}</label> }
+function Empty({ icon, title, text, action, onAction }: { icon: string; title: string; text: string; action?: string; onAction?: () => void }) { return <div className="empty-state"><span className="empty-icon">{icon}</span><b>{title}</b><p>{text}</p>{action && <button className="button secondary" onClick={onAction}>{action}</button>}</div> }
+function Search({ value, onChange, placeholder }: { value: string; onChange: (value: string) => void; placeholder: string }) { return <label className="search-box"><span>⌕</span><input aria-label="Search records" value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder}/>{value && <button type="button" aria-label="Clear search" onClick={() => onChange('')}>×</button>}</label> }
+function ProductTable({ rows, query, setQuery }: { rows: (Product & { quantity: number })[]; query: string; setQuery: (value: string) => void }) { return <><div className="toolbar"><Search value={query} onChange={setQuery} placeholder="Search by item name or code…"/><span className="table-note">{rows.length} items</span></div>{rows.length ? <div className="table-wrap"><table><thead><tr><th>ITEM</th><th>BRAND</th><th>ON HAND</th><th>MIN. LEVEL</th><th>STATUS</th></tr></thead><tbody>{rows.map((item) => { const low = item.quantity <= item.minimum; const ratio = item.minimum > 0 ? Math.min(item.quantity / item.minimum, 2) : 2; return <tr key={item.id}><td><div className="item-cell"><span className="item-symbol">{item.name.slice(0, 1)}</span><div><b>{item.name}</b><small>{item.code} · {item.unit}</small></div></div></td><td className="muted-cell">{item.brand}</td><td><b className="quantity">{item.quantity}</b> <span className="muted-cell">{item.unit}</span></td><td><div className="level-cell"><div className="level-track"><i className={low ? 'low' : ''} style={{ width: `${Math.max(4, ratio * 50)}%` }}/></div><small>{item.minimum}</small></div></td><td><span className={`badge ${low ? 'warning' : 'good'}`}><i/>{low ? 'Low stock' : 'In stock'}</span></td></tr> })}</tbody></table></div> : <Empty icon="⌕" title="No items found" text="Try another search or add an item to the catalogue."/>}</> }
+function MovementTable({ rows, getProduct, empty, showBatch = false }: { rows: Movement[]; getProduct: (id: number) => Product | undefined; empty: string; showBatch?: boolean }) { return rows.length ? <div className="table-wrap"><table><thead><tr><th>DATE</th><th>ITEM</th>{showBatch && <th>BATCH</th>}<th>TYPE</th><th>QTY</th><th>RECEIVED FROM / ISSUED TO</th><th>ITEM BALANCE</th></tr></thead><tbody>{rows.map((row) => { const product = getProduct(row.productId); return <tr key={row.id}><td className="muted-cell date-cell">{fmtDate(row.date)}</td><td><div className="table-item"><b>{product?.name ?? 'Unknown item'}</b><small>{product?.code}</small></div></td>{showBatch && <td className="batch-code">{row.batchId}</td>}<td><span className={`movement-badge ${row.type === 'RECEIVED' ? 'received' : 'issued'}`}><i/>{row.type === 'RECEIVED' ? 'Received' : 'Issued'}</span></td><td className={row.type === 'RECEIVED' ? 'amount-in' : 'amount-out'}>{row.type === 'RECEIVED' ? '+' : '−'}{row.quantity}</td><td>{row.party}</td><td className="balance-cell">{row.balance}</td></tr> })}</tbody></table></div> : <Empty icon="↗" title="No activity yet" text={empty}/> }
+
+export default App

@@ -1,0 +1,13 @@
+# Pending project-memory update
+
+Provisional local checkpoint only; no aimemory bridge or authorized external memory write procedure was found in the repository.
+
+- Phase 1 planning documents updated to reflect owner-confirmed flow: Members may submit item, supplier, receipt, and issue requests; each Member submission requires Admin approval before affecting approved records or stock; declined submissions can be revised/resubmitted; Members view approved inventory/reports but cannot directly edit/delete approved records.
+- Pending issue requests do not reserve stock; Admin approval rechecks current eligible stock and FEFO allocation.
+- Stack direction is existing React/TypeScript/Vite + Hono on Cloudflare Workers/D1. Existing local migration defines tables/triggers; actual remote DDL, trigger definitions, account schema, and remote binding are unverified. No remote database accessed or changed.
+- New Admin-versus-Member addition interpretation to confirm: blueprint interprets “all additions need approval” as all Member-submitted additions requiring review; Admin may create approved data directly.
+- Other open decisions: whether Members see only own requests; whether self-approval is prohibited; mandatory decline note; secure initial Admin bootstrap and password reset; expiry-less/expired stock policy and alert thresholds.
+- Owner approved a one-time local first-Admin setup. Implemented setup, login/logout, PBKDF2 password hashes, hashed opaque sessions, and server-side session requirement; legacy inventory POST routes are Admin-only. Frontend shows setup or sign-in form. No Create Member/approval workflow yet. Remote database untouched. Build and lint passed; local HTTP authorization workflow tests still required. Preview must only use dummy data until workflow and permissions are fully reviewed.
+- Owner requested 6-character minimum Admin setup password. UI and Worker setup validation now accept 6–128 characters; project-level `global-rules.md` added with that requirement. Local test database had zero Admins before change. Re-run build/lint and validate exactly-six accepted and fewer-than-six rejected; leave any successful test account cleanup-safe.
+- Added Admin-only Member account listing and creation UI/API using shared local D1, with server-side session/role enforcement, normalized email uniqueness, password hashing, and 6–128 password validation. No remote D1 changes. Approval/request workflow remains unimplemented; Member direct inventory writes remain denied. Build/lint and anonymous denial checks run in this turn.
+- Phase 1 documents are drafts only. Next step: owner review and explicit Phase 1 approval before Phase 2. No app implementation or database migrations performed in this planning pass.
