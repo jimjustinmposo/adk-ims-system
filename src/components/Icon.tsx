@@ -21,6 +21,7 @@ import {
   Send,
   SquarePlus,
   Truck,
+  Trash2,
   Users,
   X,
   type LucideIcon,
@@ -32,7 +33,7 @@ export type IconName =
   | 'notifications' | 'scan' | 'logout' | 'info' | 'warning'
   | 'chevron-down' | 'chevron-right' | 'external-link' | 'database'
   | 'box-check' | 'plus-box'
-  | 'menu'
+  | 'menu' | 'trash'
 
 const icons: Record<IconName, LucideIcon> = {
   dashboard: LayoutDashboard,
@@ -59,6 +60,7 @@ const icons: Record<IconName, LucideIcon> = {
   'box-check': PackageCheck,
   'plus-box': SquarePlus,
   menu: Menu,
+  trash: Trash2,
 }
 
 export function Icon({ name, size = 20, className, title }: {

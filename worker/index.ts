@@ -67,7 +67,7 @@ app.use('*',async(c,next)=>{
   if(!token)return fail(c,401,'AUTH_REQUIRED','Sign in to access this resource.')
   const account=await c.env.DB.prepare("SELECT a.id,a.display_name,a.email,a.role,a.active FROM access_sessions s JOIN access_accounts a ON a.id=s.account_id WHERE s.token_hash=? AND s.revoked_at IS NULL AND datetime(s.expires_at)>datetime('now')").bind(await sessionHash(token)).first<Omit<Account,'password_hash'>>()
   if(!account||account.active!==1)return fail(c,401,'AUTH_REQUIRED','Session expired. Sign in again.')
-  if(c.req.method==='POST'&&['/items','/receipts','/issues','/auth/members'].includes(c.req.path.replace('/api',''))&&account.role!=='ADMIN')return fail(c,403,'ADMIN_REQUIRED','Only an Admin can make this change.')
+  if(c.req.method==='POST'&&['/items','/receipts','/issues','/disposals','/auth/members'].includes(c.req.path.replace('/api',''))&&account.role!=='ADMIN')return fail(c,403,'ADMIN_REQUIRED','Only an Admin can make this change.')
   if(c.req.method==='POST'&&c.req.path==='/api/requests'&&account.role!=='MEMBER')return fail(c,403,'MEMBER_REQUIRED','Only a Member can submit approval requests.')
   if(c.req.method==='POST'&&c.req.path.startsWith('/api/requests/')&&account.role!=='ADMIN')return fail(c,403,'ADMIN_REQUIRED','Only an Admin can review requests.')
   if(c.req.method==='POST'&&c.req.path==='/api/requests'&&account.role!=='MEMBER')return fail(c,403,'MEMBER_REQUIRED','Only a Member can submit approval requests.')
@@ -130,6 +130,38 @@ app.use('*',async(c,next)=>{
   }
   await next()
 })
+app.get('/disposals',async c=>{
+  if(c.get('account').role!=='ADMIN')return fail(c,403,'ADMIN_REQUIRED','Only an Admin can view disposal history.')
+  const rows=await c.env.DB.prepare('SELECT d.id,d.batch_id,d.product_id,d.stockroom_batch_id,d.quantity_disposed,d.reason,d.notes,d.disposal_date,d.disposed_by,d.disposed_at,p.item_name,p.item_code,p.unit,p.brand FROM disposals d JOIN products p ON p.id=d.product_id ORDER BY d.id DESC LIMIT 500').all<{id:number;batch_id:number;product_id:number;stockroom_batch_id:string;quantity_disposed:number;reason:string;notes:string|null;disposal_date:string;disposed_by:string;disposed_at:string;item_name:string;item_code:string;unit:string;brand:string|null}>()
+  return c.json({disposals:rows.results.map(row=>({id:row.id,batchDbId:row.batch_id,batchId:row.stockroom_batch_id,productId:row.product_id,itemName:row.item_name,itemCode:row.item_code,unit:row.unit,brand:row.brand??'',quantity:row.quantity_disposed,reason:row.reason,notes:row.notes??'',date:row.disposal_date,disposedBy:row.disposed_by,disposedAt:row.disposed_at}))})
+})
+app.post('/disposals',async c=>{
+  const actor=c.get('account')
+  if(actor.role!=='ADMIN')return fail(c,403,'ADMIN_REQUIRED','Only an Admin can dispose expired stock.')
+  const body=await getBody(c);if(!body)return fail(c,400,'INVALID_JSON','Request body must be valid JSON.')
+  const batchId=body.batchId,quantity=body.quantity,reason=text(body.reason),notes=text(body.notes),disposalDate=body.disposalDate
+  const reasons=['EXPIRED']
+  if(!positiveInt(batchId)||!positiveInt(quantity)||!reasons.includes(reason)||notes.length>2000||!dateOnly(disposalDate)||disposalDate>new Date().toISOString().slice(0,10))return fail(c,400,'VALIDATION_ERROR','Provide a valid batch, positive whole-number quantity, disposal reason, notes under 2000 characters, and a valid disposal date not in the future.')
+  const key=text(body.idempotencyKey)
+  if(!key||key.length>200)return fail(c,400,'VALIDATION_ERROR','A valid idempotency key is required.')
+  const batch=await c.env.DB.prepare('SELECT b.id,b.product_id,b.stockroom_batch_id,b.expiry_date,b.quantity_on_hand,p.item_name FROM batches b JOIN products p ON p.id=b.product_id WHERE b.id=? AND p.active=1').bind(batchId).first<{id:number;product_id:number;stockroom_batch_id:string;expiry_date:string|null;quantity_on_hand:number;item_name:string}>()
+  if(!batch)return fail(c,404,'BATCH_NOT_FOUND','The selected batch does not exist.')
+  if(!batch.expiry_date||batch.expiry_date>=new Date().toISOString().slice(0,10))return fail(c,409,'BATCH_NOT_EXPIRED','Only expired stock can be disposed.')
+  if(quantity>batch.quantity_on_hand)return fail(c,409,'INSUFFICIENT_BATCH_STOCK','Disposal quantity exceeds the remaining quantity in this batch.')
+  const stamp=new Date().toISOString()
+  const runningBalance=Number((await c.env.DB.prepare('SELECT COALESCE(SUM(quantity_on_hand),0) quantity FROM batches WHERE product_id=?').bind(batch.product_id).first<{quantity:number}>())?.quantity??0)-quantity
+  try{
+    const result=await c.env.DB.batch([
+      c.env.DB.prepare("INSERT INTO stock_transactions(transaction_type,reference_number,counterparty,recorded_by,remarks,idempotency_key,created_at) VALUES('DISPOSAL',?,?,?, ?,?,?)").bind(key,batch.stockroom_batch_id,actor.display_name,`Disposal: ${reason}${notes?` — ${notes}`:''}`,key,stamp),
+      c.env.DB.prepare("INSERT INTO stock_movements(transaction_id,product_id,batch_id,movement_type,quantity,movement_date,item_balance,created_at) SELECT t.id,?,?, 'DISPOSAL',?,?,?,? FROM stock_transactions t WHERE t.idempotency_key=?").bind(batch.product_id,batch.id,quantity,disposalDate,runningBalance,stamp,key),
+      c.env.DB.prepare('UPDATE batches SET quantity_on_hand=quantity_on_hand-? WHERE id=? AND quantity_on_hand>=? AND expiry_date IS NOT NULL AND date(expiry_date)<date(?) AND EXISTS(SELECT 1 FROM stock_movements m JOIN stock_transactions t ON t.id=m.transaction_id WHERE t.idempotency_key=? AND m.batch_id=batches.id AND m.movement_type=\'DISPOSAL\')').bind(quantity,batch.id,quantity,new Date().toISOString().slice(0,10),key),
+      c.env.DB.prepare('INSERT INTO disposals(transaction_id,batch_id,product_id,stockroom_batch_id,quantity_disposed,reason,notes,disposal_date,disposed_by_id,disposed_by,disposed_at) SELECT t.id,?,?,?,?,?,?,?,?,?,? FROM stock_transactions t JOIN stock_movements m ON m.transaction_id=t.id WHERE t.idempotency_key=?').bind(batch.id,batch.product_id,batch.stockroom_batch_id,quantity,reason,notes||null,disposalDate,actor.id,actor.display_name,stamp,key),
+      c.env.DB.prepare("INSERT INTO audit_events(actor_id,actor_name,event_type,target_type,target_id,summary,created_at) SELECT ?,?,'STOCK_DISPOSED','DISPOSAL',d.id,?,? FROM disposals d JOIN stock_transactions t ON t.id=d.transaction_id WHERE t.idempotency_key=?").bind(actor.id,actor.display_name,`Disposed ${quantity} from batch ${batch.stockroom_batch_id} (${reason}).`,stamp,key)
+    ])
+    if(result[1]?.meta.changes!==1||result[2]?.meta.changes!==1)throw new Error('Batch stock changed while disposal was being recorded.')
+    return c.json({disposalId:result[3]?.meta.last_row_id,batchId:batch.stockroom_batch_id,quantity,remaining:batch.quantity_on_hand-quantity},201)
+  }catch(error){const message=error instanceof Error?error.message:'';if(message.includes('UNIQUE'))return fail(c,409,'DUPLICATE_DISPOSAL','This disposal has already been recorded.');console.error(JSON.stringify({event:'disposal_failed',error:message}));return fail(c,message.includes('Batch stock changed')?409:500,message.includes('Batch stock changed')?'BATCH_STOCK_CHANGED':'DISPOSAL_FAILED',message.includes('Batch stock changed')?'Batch stock changed; refresh inventory before retrying.':'Could not record disposal; no partial inventory change was kept.')}
+})
 app.get('/inventory',async c=>{
   try{
     const [products,batches,movements,suppliers]=await Promise.all([
@@ -137,7 +169,7 @@ app.get('/inventory',async c=>{
       c.env.DB.prepare('SELECT id,product_id,stockroom_batch_id,supplier_batch_number,expiry_date,quantity_on_hand FROM batches ORDER BY product_id,expiry_date,id').all<BatchRow>(),
       c.env.DB.prepare('SELECT m.id,m.movement_date,m.product_id,b.stockroom_batch_id,m.movement_type,m.quantity,t.counterparty,t.reference_number,t.recorded_by,t.remarks,m.item_balance FROM stock_movements m JOIN batches b ON b.id=m.batch_id JOIN stock_transactions t ON t.id=m.transaction_id ORDER BY m.id DESC LIMIT 500').all<MovementRow>(),
       c.env.DB.prepare('SELECT id,name,contact_person,contact_number,active FROM suppliers ORDER BY name').all<{id:number;name:string;contact_person:string|null;contact_number:string|null;active:number}>()])
-    return c.json({products:products.results.map(p=>({id:p.id,code:p.item_code,name:p.item_name,unit:p.unit,brand:p.brand??'â€”',minimum:p.minimum_stock,quantity:p.quantity})),batches:batches.results.map(b=>({id:b.id,productId:b.product_id,batchId:b.stockroom_batch_id,supplierBatch:b.supplier_batch_number??'â€”',expiry:b.expiry_date??'',quantity:b.quantity_on_hand})),movements:movements.results.map(m=>({id:m.id,date:m.movement_date,productId:m.product_id,batchId:m.stockroom_batch_id,type:m.movement_type==='RECEIVED'?'RECEIVED':'ISSUED',quantity:m.quantity,party:m.counterparty,reference:m.reference_number??'',recordedBy:m.recorded_by,remarks:m.remarks??'',balance:m.item_balance})),suppliers:suppliers.results.map(s=>({id:s.id,name:s.name,contactPerson:s.contact_person??'',contactNumber:s.contact_number??'',active:s.active===1}))})
+  return c.json({products:products.results.map(p=>({id:p.id,code:p.item_code,name:p.item_name,unit:p.unit,brand:p.brand??'—',minimum:p.minimum_stock,quantity:p.quantity})),batches:batches.results.map(b=>({id:b.id,productId:b.product_id,batchId:b.stockroom_batch_id,supplierBatch:b.supplier_batch_number??'—',expiry:b.expiry_date??'',quantity:b.quantity_on_hand})),movements:movements.results.map(m=>({id:m.id,date:m.movement_date,productId:m.product_id,batchId:m.stockroom_batch_id,type:m.movement_type==='RECEIVED'?'RECEIVED':m.movement_type==='DISPOSAL'?'DISPOSAL':'ISSUED',quantity:m.quantity,party:m.counterparty,reference:m.reference_number??'',recordedBy:m.recorded_by,remarks:m.remarks??'',balance:m.item_balance})),suppliers:suppliers.results.map(s=>({id:s.id,name:s.name,contactPerson:s.contact_person??'—',contactNumber:s.contact_number??'—',active:s.active===1}))})
   }catch(e){console.error(JSON.stringify({event:'inventory_read_failed',error:e instanceof Error?e.message:'unknown'}));return fail(c,500,'INVENTORY_READ_FAILED','Could not load local inventory. Confirm the local database is initialized.')}
 })
 const requestPayload = (row:{id:number;requester_id:number;requester_name:string;request_type:string;status:string;current_revision:number;payload_json:string;item_name:string|null;item_code:string|null;item_unit:string|null;submitted_at:string;created_at:string;decided_at:string|null;reviewer_name:string|null;decision:string|null;note:string|null;decision_at:string|null}) => ({id:row.id,requesterId:row.requester_id,requesterName:row.requester_name,type:row.request_type,status:row.status,revision:row.current_revision,payload:JSON.parse(row.payload_json),itemName:row.item_name,itemCode:row.item_code,itemUnit:row.item_unit,submittedAt:row.submitted_at,createdAt:row.created_at,decidedAt:row.decided_at,reviewerName:row.reviewer_name,decision:row.decision,note:row.note,decisionAt:row.decision_at})
