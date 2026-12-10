@@ -67,7 +67,7 @@ app.use('*',async(c,next)=>{
   if(!token)return fail(c,401,'AUTH_REQUIRED','Sign in to access this resource.')
   const account=await c.env.DB.prepare("SELECT a.id,a.display_name,a.email,a.role,a.active FROM access_sessions s JOIN access_accounts a ON a.id=s.account_id WHERE s.token_hash=? AND s.revoked_at IS NULL AND datetime(s.expires_at)>datetime('now')").bind(await sessionHash(token)).first<Omit<Account,'password_hash'>>()
   if(!account||account.active!==1)return fail(c,401,'AUTH_REQUIRED','Session expired. Sign in again.')
-  if(c.req.method==='POST'&&['/items','/receipts','/issues','/disposals','/auth/members'].includes(c.req.path.replace('/api',''))&&account.role!=='ADMIN')return fail(c,403,'ADMIN_REQUIRED','Only an Admin can make this change.')
+  if(c.req.method==='POST'&&['/items','/receipts','/issues','/auth/members'].includes(c.req.path.replace('/api',''))&&account.role!=='ADMIN')return fail(c,403,'ADMIN_REQUIRED','Only an Admin can make this change.')
   if(c.req.method==='POST'&&c.req.path==='/api/requests'&&account.role!=='MEMBER')return fail(c,403,'MEMBER_REQUIRED','Only a Member can submit approval requests.')
   if(c.req.method==='POST'&&c.req.path.startsWith('/api/requests/')&&account.role!=='ADMIN')return fail(c,403,'ADMIN_REQUIRED','Only an Admin can review requests.')
   if(c.req.method==='POST'&&c.req.path==='/api/requests'&&account.role!=='MEMBER')return fail(c,403,'MEMBER_REQUIRED','Only a Member can submit approval requests.')
@@ -137,7 +137,6 @@ app.get('/disposals',async c=>{
 })
 app.post('/disposals',async c=>{
   const actor=c.get('account')
-  if(actor.role!=='ADMIN')return fail(c,403,'ADMIN_REQUIRED','Only an Admin can dispose expired stock.')
   const body=await getBody(c);if(!body)return fail(c,400,'INVALID_JSON','Request body must be valid JSON.')
   const batchId=body.batchId,quantity=body.quantity,reason=text(body.reason),notes=text(body.notes),disposalDate=body.disposalDate
   const reasons=['EXPIRED']
