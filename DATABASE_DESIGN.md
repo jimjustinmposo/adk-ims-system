@@ -11,7 +11,7 @@ The project contains a local migration defining `products`, `suppliers`, `batche
 - **User:** identifier, display name, normalized unique email, password hash, role (`ADMIN`/`MEMBER`), active status, timestamps. Password reset/bootstrap data must be short-lived and protected if required.
 - **Session:** opaque random identifier stored as a hash, user FK, expiry, creation/last-use, revocation metadata. Could be a durable session table or a verified runtime session store; choose only after Worker/D1 evaluation.
 - **Product:** unique item code, name, unit, optional brand/minimum, active/archive state and timestamps.
-- **Supplier:** unique normalized name, optional approved business details as later required, active/archive state.
+- **Supplier:** unique normalized name, optional contact person and contact number, active/archive state.
 - **Batch:** product FK, optional supplier FK, unique immutable generated stockroom batch ID, optional supplier batch number/expiry, integer nonnegative current quantity.
 - **StockTransaction:** operation header and idempotency/correlation key; reconcile its purpose with existing table before use.
 - **StockMovement:** immutable approved ledger movement, transaction/product/batch/actor FKs, actor-name snapshot, type, positive integer quantity, event date, item-wide running balance, references/remarks, and correction linkage if supported.

@@ -34,8 +34,8 @@ Account bootstrap, credential setup/reset contract, session implementation/stora
 ## Member submissions and revisions (proposed resource contract)
 | Method | Path | Purpose | Access |
 |---|---|---|---|
-| POST | `/api/requests/items` | Submit new item request | Member; Admin behavior TBD |
-| POST | `/api/requests/suppliers` | Submit new supplier request | Member; Admin behavior TBD |
+| POST | `/api/requests/suppliers` | Submit supplier name and optional contact person/number for review | Member; Admin behavior TBD |
+| POST | `/api/requests/suppliers` | Submit supplier name and optional contact person/number for review | Member; Admin behavior TBD |
 | POST | `/api/requests/receipts` | Submit single/multi-line receipt request | Member; Admin behavior TBD |
 | POST | `/api/requests/issues` | Submit issue request | Member; Admin behavior TBD |
 | GET | `/api/requests/mine` | Own request history/status | Member; Admin may also use |

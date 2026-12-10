@@ -15,7 +15,7 @@
 | View approved dashboard, items, suppliers, balances, batches, movements, and reports | Yes | Yes |
 | Export approved item and stock reports | Yes | Yes |
 | Create, disable, or reset Member accounts; grant Admin | Yes | No |
-| Add item or supplier directly | Yes | Submit pending request only |
+| Add item or supplier directly | Yes | Submit pending request only (supplier requests may include optional contact person and number) |
 | Edit approved item or supplier | Yes, audited | Submit a revision request only |
 | Submit stock receipt or issue | Yes (direct Admin workflow) | Pending request only |
 | Approve or decline requests | Yes, excluding own submissions by default | No |

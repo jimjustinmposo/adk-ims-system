@@ -21,8 +21,8 @@
 
 ## Items and suppliers
 - **MUST:** Approved catalogue supports unique item code, name, unit, optional brand, optional reorder threshold, and active/archive state.
-- **MUST:** Approved suppliers have unique normalized names and active/archive status.
-- **MUST:** Member create/revision requests for items and suppliers require Admin approval.
+- **MUST:** Approved suppliers have unique normalized names, optional contact person and contact number, and active/archive status.
+- **MUST:** Member create/revision requests for items and suppliers require Admin approval. Supplier requests may include an optional contact person and contact number.
 - **MUST:** Members cannot directly edit or delete approved item/supplier records.
 - **MUST:** Admin may manage records; whether Admin additions are immediate or also require approval remains to be confirmed.
 
