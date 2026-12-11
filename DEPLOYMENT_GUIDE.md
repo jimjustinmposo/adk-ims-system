@@ -14,7 +14,7 @@ npx wrangler d1 create adk-ims-production
 
 **Already executed with approval.** Cloudflare returned the UUID shown above. Do not rerun this create command; the database exists.
 
-**Production binding is now updated:** `wrangler.jsonc` â†’ `env.production.d1_databases[0].database_id` contains `e2210906-2501-4082-80e5-714b2ba43834`. The top-level local prototype ID remains unchanged. The production script name is `adk-stock-management-production`; it is separate from any other project's Worker. No production domain/route has been configured; that can be decided separately.
+**Production binding is now updated:** `wrangler.jsonc`  ->  `env.production.d1_databases[0].database_id` contains `e2210906-2501-4082-80e5-714b2ba43834`. The top-level local prototype ID remains unchanged. The production script name is `adk-stock-management-production`; it is separate from any other project's Worker. No production domain/route has been configured; that can be decided separately.
 
 ### ADK IMS production migration commands (review before running)
 

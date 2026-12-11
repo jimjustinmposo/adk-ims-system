@@ -48,7 +48,7 @@ app.post('/auth/setup', async c => {
   if(c.req.header('Origin') && new URL(c.req.header('Origin')!).origin !== new URL(c.req.url).origin)return fail(c,403,'CROSS_ORIGIN_DENIED','Cross-origin setup is disabled.')
   const body=await getBody(c);if(!body)return fail(c,400,'INVALID_JSON','Request body must be valid JSON.')
   const name=text(body.displayName),email=text(body.email).toLowerCase(),password=typeof body.password==='string'?body.password:''
-  if(name.length<1||name.length>120||!/^\S+@\S+\.\S+$/.test(email)||email.length>254||password.length<6||password.length>128)return fail(c,400,'VALIDATION_ERROR','Enter a name, valid email, and password of 6â€“128 characters.')
+  if(name.length<1||name.length>120||!/^\S+@\S+\.\S+$/.test(email)||email.length>254||password.length<6||password.length>128)return fail(c,400,'VALIDATION_ERROR','Enter a name, valid email, and password of 6-128 characters.')
   let setupStage='password_hash'
   try {
     const passwordHash=await hashPassword(password)
@@ -105,7 +105,7 @@ app.post('/auth/members',async c=>{
   if(account.role!=='ADMIN')return fail(c,403,'ADMIN_REQUIRED','Only an Admin can create Member accounts.')
   const body=await getBody(c);if(!body)return fail(c,400,'INVALID_JSON','Request body must be valid JSON.')
   const name=text(body.displayName),email=text(body.email).toLowerCase(),password=typeof body.password==='string'?body.password:''
-  if(name.length<1||name.length>120||!/^\S+@\S+\.\S+$/.test(email)||email.length>254||password.length<6||password.length>128)return fail(c,400,'VALIDATION_ERROR','Enter a name, valid email, and password of 6â€“128 characters.')
+  if(name.length<1||name.length>120||!/^\S+@\S+\.\S+$/.test(email)||email.length>254||password.length<6||password.length>128)return fail(c,400,'VALIDATION_ERROR','Enter a name, valid email, and password of 6-128 characters.')
   try{
     await c.env.DB.batch([
       c.env.DB.prepare("INSERT INTO access_accounts(display_name,email,password_hash,role) VALUES(?,?,?,'MEMBER')").bind(name,email,await hashPassword(password)),
