@@ -32,7 +32,9 @@ Use the repository scripts in `package.json`:
 
 ```sh
 npm run lint
-npm run build
+npm run build:local
 ```
+
+`npm run build` selects the Cloudflare `production` environment so Workers Builds can package the production Worker and D1 binding. Use `npm run build:local` when you specifically need a build using the default local prototype binding. The build command does not deploy or run migrations.
 
 The owner reports personally testing the core workflow locally. Automated browser coverage and several security/inventory edge cases remain follow-up items; see `TESTING_REPORT.md`.

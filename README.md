@@ -8,7 +8,7 @@ Phase 3 is accepted as functionally complete for the current scope based on owne
 
 ## Run locally
 
-See [`INSTALLATION_GUIDE.md`](INSTALLATION_GUIDE.md). In short: install from the lockfile with `npm ci`, apply migrations with `npm run db:migrate:local`, optionally seed disposable data with `npm run db:seed:local`, then start with `npm run dev`.
+See [`INSTALLATION_GUIDE.md`](INSTALLATION_GUIDE.md). In short: install from the lockfile with `npm ci`, apply migrations with `npm run db:migrate:local`, optionally seed disposable data with `npm run db:seed:local`, then start with `npm run dev`. For a local production-mode build, use `npm run build:local`; `npm run build` intentionally selects the production Cloudflare environment for CI packaging.
 
 ## Phase 4 and operations documentation
 
