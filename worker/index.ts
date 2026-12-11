@@ -1,9 +1,9 @@
-﻿import { Hono, type Context } from 'hono'
+import { Hono, type Context } from 'hono'
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie'
 
 type Env = { Bindings: { DB: D1Database }; Variables: { account: Omit<Account, 'password_hash'> } }
 type Account = { id: number; display_name: string; email: string; password_hash: string; role: 'ADMIN' | 'MEMBER'; active: number }
-type ProductRow = { id:number; item_code:string; item_name:string; unit:string; brand:string|null; minimum_stock:number; quantity:number }
+type ProductRow = { id:number; item_code:string; item_name:string; unit:string; brand:string|null; minimum_stock:number; store_location:string|null; opening_balance:number; quantity:number }
 type BatchRow = { id:number; product_id:number; stockroom_batch_id:string; supplier_batch_number:string|null; expiry_date:string|null; quantity_on_hand:number }
 type MovementRow = { id:number; movement_date:string; product_id:number; stockroom_batch_id:string; movement_type:string; quantity:number; counterparty:string; reference_number:string|null; recorded_by:string; remarks:string|null; item_balance:number }
 
@@ -113,7 +113,7 @@ app.post('/auth/members/:id/archive',async c=>{
       c.env.DB.prepare("INSERT INTO audit_events(actor_id,actor_name,event_type,target_type,target_id,summary) SELECT ?,?,'MEMBER_ARCHIVED','MEMBER',id,? FROM access_accounts WHERE id=? AND role='MEMBER' AND archived_at IS NOT NULL").bind(actor.id,actor.display_name,`Archived Member account ${member.display_name}.`,id)
     ])
     return c.json({archived:true,memberId:id})
-  }catch(error){console.error(JSON.stringify({event:'member_archive_failed'}));return fail(c,500,'ARCHIVE_FAILED','Could not archive Member account.')}
+  }catch{console.error(JSON.stringify({event:'member_archive_failed'}));return fail(c,500,'ARCHIVE_FAILED','Could not archive Member account.')}
 })
 app.get('/audit-events',async c=>{
   const actor=c.get('account')
@@ -131,12 +131,12 @@ app.use('*',async(c,next)=>{
   await next()
 })
 app.get('/disposals',async c=>{
-  if(c.get('account').role!=='ADMIN')return fail(c,403,'ADMIN_REQUIRED','Only an Admin can view disposal history.')
   const rows=await c.env.DB.prepare('SELECT d.id,d.batch_id,d.product_id,d.stockroom_batch_id,d.quantity_disposed,d.reason,d.notes,d.disposal_date,d.disposed_by,d.disposed_at,p.item_name,p.item_code,p.unit,p.brand FROM disposals d JOIN products p ON p.id=d.product_id ORDER BY d.id DESC LIMIT 500').all<{id:number;batch_id:number;product_id:number;stockroom_batch_id:string;quantity_disposed:number;reason:string;notes:string|null;disposal_date:string;disposed_by:string;disposed_at:string;item_name:string;item_code:string;unit:string;brand:string|null}>()
   return c.json({disposals:rows.results.map(row=>({id:row.id,batchDbId:row.batch_id,batchId:row.stockroom_batch_id,productId:row.product_id,itemName:row.item_name,itemCode:row.item_code,unit:row.unit,brand:row.brand??'',quantity:row.quantity_disposed,reason:row.reason,notes:row.notes??'',date:row.disposal_date,disposedBy:row.disposed_by,disposedAt:row.disposed_at}))})
 })
 app.post('/disposals',async c=>{
   const actor=c.get('account')
+  if(actor.role!=='ADMIN')return fail(c,403,'ADMIN_REQUIRED','Only an Admin can dispose inventory.')
   const body=await getBody(c);if(!body)return fail(c,400,'INVALID_JSON','Request body must be valid JSON.')
   const batchId=body.batchId,quantity=body.quantity,reason=text(body.reason),notes=text(body.notes),disposalDate=body.disposalDate
   const reasons=['EXPIRED']
@@ -164,11 +164,11 @@ app.post('/disposals',async c=>{
 app.get('/inventory',async c=>{
   try{
     const [products,batches,movements,suppliers]=await Promise.all([
-      c.env.DB.prepare('SELECT p.id,p.item_code,p.item_name,p.unit,p.brand,p.minimum_stock,COALESCE(SUM(b.quantity_on_hand),0) quantity FROM products p LEFT JOIN batches b ON b.product_id=p.id WHERE p.active=1 GROUP BY p.id ORDER BY p.item_name').all<ProductRow>(),
+      c.env.DB.prepare('SELECT p.id,p.item_code,p.item_name,p.unit,p.brand,p.minimum_stock,p.store_location,p.opening_balance,COALESCE(SUM(b.quantity_on_hand),0) quantity FROM products p LEFT JOIN batches b ON b.product_id=p.id WHERE p.active=1 GROUP BY p.id ORDER BY p.item_name').all<ProductRow>(),
       c.env.DB.prepare('SELECT id,product_id,stockroom_batch_id,supplier_batch_number,expiry_date,quantity_on_hand FROM batches ORDER BY product_id,expiry_date,id').all<BatchRow>(),
       c.env.DB.prepare('SELECT m.id,m.movement_date,m.product_id,b.stockroom_batch_id,m.movement_type,m.quantity,t.counterparty,t.reference_number,t.recorded_by,t.remarks,m.item_balance FROM stock_movements m JOIN batches b ON b.id=m.batch_id JOIN stock_transactions t ON t.id=m.transaction_id ORDER BY m.id DESC LIMIT 500').all<MovementRow>(),
       c.env.DB.prepare('SELECT id,name,contact_person,contact_number,active FROM suppliers ORDER BY name').all<{id:number;name:string;contact_person:string|null;contact_number:string|null;active:number}>()])
-  return c.json({products:products.results.map(p=>({id:p.id,code:p.item_code,name:p.item_name,unit:p.unit,brand:p.brand??'—',minimum:p.minimum_stock,quantity:p.quantity})),batches:batches.results.map(b=>({id:b.id,productId:b.product_id,batchId:b.stockroom_batch_id,supplierBatch:b.supplier_batch_number??'—',expiry:b.expiry_date??'',quantity:b.quantity_on_hand})),movements:movements.results.map(m=>({id:m.id,date:m.movement_date,productId:m.product_id,batchId:m.stockroom_batch_id,type:m.movement_type==='RECEIVED'?'RECEIVED':m.movement_type==='DISPOSAL'?'DISPOSAL':'ISSUED',quantity:m.quantity,party:m.counterparty,reference:m.reference_number??'',recordedBy:m.recorded_by,remarks:m.remarks??'',balance:m.item_balance})),suppliers:suppliers.results.map(s=>({id:s.id,name:s.name,contactPerson:s.contact_person??'—',contactNumber:s.contact_number??'—',active:s.active===1}))})
+  return c.json({products:products.results.map(p=>({id:p.id,code:p.item_code,name:p.item_name,unit:p.unit,brand:p.brand??'—',minimum:p.minimum_stock,storeLocation:p.store_location??'',openingBalance:p.opening_balance,quantity:p.quantity})),batches:batches.results.map(b=>({id:b.id,productId:b.product_id,batchId:b.stockroom_batch_id,supplierBatch:b.supplier_batch_number??'—',expiry:b.expiry_date??'',quantity:b.quantity_on_hand})),movements:movements.results.map(m=>({id:m.id,date:m.movement_date,productId:m.product_id,batchId:m.stockroom_batch_id,type:m.movement_type==='OPENING'?'OPENING':m.movement_type==='RECEIVED'?'RECEIVED':m.movement_type==='DISPOSAL'?'DISPOSAL':'ISSUED',quantity:m.quantity,party:m.counterparty,reference:m.reference_number??'',recordedBy:m.recorded_by,remarks:m.remarks??'',balance:m.item_balance})),suppliers:suppliers.results.map(s=>({id:s.id,name:s.name,contactPerson:s.contact_person??'—',contactNumber:s.contact_number??'—',active:s.active===1}))})
   }catch(e){console.error(JSON.stringify({event:'inventory_read_failed',error:e instanceof Error?e.message:'unknown'}));return fail(c,500,'INVENTORY_READ_FAILED','Could not load local inventory. Confirm the local database is initialized.')}
 })
 const requestPayload = (row:{id:number;requester_id:number;requester_name:string;request_type:string;status:string;current_revision:number;payload_json:string;item_name:string|null;item_code:string|null;item_unit:string|null;submitted_at:string;created_at:string;decided_at:string|null;reviewer_name:string|null;decision:string|null;note:string|null;decision_at:string|null}) => ({id:row.id,requesterId:row.requester_id,requesterName:row.requester_name,type:row.request_type,status:row.status,revision:row.current_revision,payload:JSON.parse(row.payload_json),itemName:row.item_name,itemCode:row.item_code,itemUnit:row.item_unit,submittedAt:row.submitted_at,createdAt:row.created_at,decidedAt:row.decided_at,reviewerName:row.reviewer_name,decision:row.decision,note:row.note,decisionAt:row.decision_at})
@@ -183,9 +183,9 @@ app.post('/requests',async c=>{
   const b=await getBody(c);if(!b)return fail(c,400,'INVALID_JSON','Request body must be valid JSON.')
   const type=b.type,key=text(b.idempotencyKey)||crypto.randomUUID();let payload:Record<string,unknown>
   if(type==='ITEM'){
-    const code=text(b.code),name=text(b.name),unit=text(b.unit),brand=text(b.brand),minimum=b.minimum
-    if(!code||code.length>80||!name||name.length>160||!unit||unit.length>80||brand.length>160||typeof minimum!=='number'||!Number.isSafeInteger(minimum)||minimum<0)return fail(c,400,'VALIDATION_ERROR','Enter a valid item code, name, unit, brand, and nonnegative whole-number minimum.')
-    payload={code,name,unit,brand,minimum}
+    const code=text(b.code),name=text(b.name),unit=text(b.unit),brand=text(b.brand),minimum=b.minimum,storeLocation=text(b.storeLocation),openingBalance=b.openingBalance
+    if(!code||code.length>80||!name||name.length>160||!unit||unit.length>80||brand.length>160||storeLocation.length>160||typeof minimum!=='number'||!Number.isSafeInteger(minimum)||minimum<0||typeof openingBalance!=='number'||!Number.isSafeInteger(openingBalance)||openingBalance<0)return fail(c,400,'VALIDATION_ERROR','Enter valid item details, a nonnegative whole-number minimum and opening balance, and a store/location under 160 characters.')
+    payload={code,name,unit,brand,minimum,storeLocation,openingBalance}
   }else if(type==='SUPPLIER'){
     const name=text(b.name),contactPerson=text(b.contactPerson),contactNumber=text(b.contactNumber)
     if(!name||name.length>160||contactPerson.length>160||contactNumber.length>40)return fail(c,400,'VALIDATION_ERROR','Enter a supplier name (160 characters max), contact person (160 characters max), and contact number (40 characters max).')
@@ -203,7 +203,7 @@ app.post('/requests',async c=>{
     const normalized=[] as {productId:number;quantity:number}[]
     for(const item of items){if(!item||typeof item!=='object')return fail(c,400,'VALIDATION_ERROR','Every issue line must include an item and quantity.');const line=item as Record<string,unknown>;if(!positiveInt(line.productId)||!positiveInt(line.quantity))return fail(c,400,'VALIDATION_ERROR','Every issue line must include an item and positive whole-number quantity.');if(!await c.env.DB.prepare('SELECT id FROM products WHERE id=? AND active=1').bind(line.productId).first())return fail(c,404,'ITEM_NOT_FOUND','One selected item does not exist.');normalized.push({productId:line.productId,quantity:line.quantity})}
     const quantities=new Map<number,number>();for(const line of normalized)quantities.set(line.productId,(quantities.get(line.productId)??0)+line.quantity)
-    for(const [productId,quantity] of quantities){const available=await c.env.DB.prepare('SELECT COALESCE(SUM(quantity_on_hand),0) quantity FROM batches WHERE product_id=? AND expiry_date IS NOT NULL AND date(expiry_date)>=date(?) AND quantity_on_hand>0').bind(productId,new Date().toISOString().slice(0,10)).first<{quantity:number}>();if(quantity>Number(available?.quantity??0))return fail(c,409,'INSUFFICIENT_ELIGIBLE_STOCK',`Cannot submit issue request: only ${available?.quantity??0} eligible units are currently available for item ${productId}.`)}
+    for(const [productId,quantity] of quantities){const available=await c.env.DB.prepare("SELECT COALESCE(SUM(quantity_on_hand),0) quantity FROM batches WHERE product_id=? AND quantity_on_hand>0 AND ((expiry_date IS NOT NULL AND date(expiry_date)>=date(?)) OR (expiry_date IS NULL AND supplier_batch_number='OPENING BALANCE'))").bind(productId,new Date().toISOString().slice(0,10)).first<{quantity:number}>();if(quantity>Number(available?.quantity??0))return fail(c,409,'INSUFFICIENT_ELIGIBLE_STOCK',`Cannot submit issue request: only ${available?.quantity??0} eligible units are currently available for item ${productId}.`)}
     payload={items:normalized,party,reference:text(b.reference).slice(0,120)}
   }else return fail(c,400,'VALIDATION_ERROR','Only item, supplier, receipt, and issue requests are supported.')
   try{
@@ -220,13 +220,24 @@ app.post('/requests/:id/decision',async c=>{
   const row=await c.env.DB.prepare(`${requestSelect} WHERE r.id=? AND r.status='PENDING'`).bind(id).first<{id:number;requester_id:number;requester_name:string;request_type:string;status:string;current_revision:number;payload_json:string;item_name:string|null;item_code:string|null;item_unit:string|null;submitted_at:string;created_at:string;decided_at:string|null;reviewer_name:string|null;decision:string|null;note:string|null;decision_at:string|null}>()
   if(!row)return fail(c,409,'REQUEST_NOT_PENDING','This request was already reviewed or does not exist.')
   if(row.requester_id===account.id)return fail(c,403,'SELF_REVIEW_DENIED','You cannot review your own request.')
-  const p=JSON.parse(row.payload_json) as Record<string,unknown>,key=`approval:${id}:${row.current_revision}`,stamp=new Date().toISOString()
-  if(decision==='APPROVE'&&row.request_type==='SUPPLIER'){
-    const duplicate=await c.env.DB.prepare('SELECT id FROM suppliers WHERE name=? COLLATE NOCASE').bind(p.name).first()
-    if(duplicate)return fail(c,409,'SUPPLIER_EXISTS','A supplier with that name already exists; decline this request and ask the Member to resubmit with a different name.')
+  let p=JSON.parse(row.payload_json) as Record<string,unknown>;const key=`approval:${id}:${row.current_revision}`,stamp=new Date().toISOString()
+  if(row.request_type==='ITEM'){
+    const code=text(p.code),name=text(p.name),unit=text(p.unit),brand=text(p.brand),location=text(p.storeLocation),minimum=p.minimum,opening=p.openingBalance??0
+    if(!code||code.length>80||!name||name.length>160||!unit||unit.length>80||brand.length>160||location.length>160||typeof minimum!=='number'||!Number.isSafeInteger(minimum)||minimum<0||typeof opening!=='number'||!Number.isSafeInteger(opening)||opening<0)return fail(c,409,'INVALID_ITEM_REQUEST','This item request has invalid details and cannot be approved.')
+    p={...p,code,name,unit,brand,storeLocation:location,minimum,openingBalance:opening}
+    const duplicate=await c.env.DB.prepare('SELECT id FROM products WHERE item_code=? COLLATE NOCASE').bind(p.code).first()
+    if(duplicate)return fail(c,409,'ITEM_CODE_EXISTS','An item with this code already exists; decline this request and ask the Member to resubmit with a different code.')
   }
   const stmts:D1PreparedStatement[]=[]
-  if(decision==='APPROVE'&&row.request_type==='ITEM')stmts.push(c.env.DB.prepare('INSERT INTO products(item_code,item_name,unit,brand,minimum_stock) VALUES(?,?,?,?,?)').bind(p.code,p.name,p.unit,p.brand||null,p.minimum))
+  if(decision==='APPROVE'&&row.request_type==='ITEM'){
+    const opening=Number(p.openingBalance??0),batch=`OB-${stamp.slice(0,10).replaceAll('-','')}-${crypto.randomUUID().slice(0,8).toUpperCase()}`
+    stmts.push(c.env.DB.prepare('INSERT INTO products(item_code,item_name,unit,brand,minimum_stock,store_location,opening_balance) VALUES(?,?,?,?,?,?,?)').bind(p.code,p.name,p.unit,p.brand||null,p.minimum,p.storeLocation||null,opening))
+    if(opening>0){
+      stmts.push(c.env.DB.prepare("INSERT INTO batches(stockroom_batch_id,product_id,supplier_id,supplier_batch_number,expiry_date,quantity_on_hand) SELECT ?,id,NULL,'OPENING BALANCE',NULL,? FROM products WHERE item_code=? COLLATE NOCASE").bind(batch,opening,p.code))
+      stmts.push(c.env.DB.prepare("INSERT INTO stock_transactions(transaction_type,reference_number,counterparty,recorded_by,remarks,idempotency_key) VALUES('RECEIPT',?,?,?, ?,?)").bind(`OPENING:${p.code}`,p.storeLocation||'Opening balance',account.display_name,`Opening balance for ${p.code}`,key))
+      stmts.push(c.env.DB.prepare("INSERT INTO stock_movements(transaction_id,product_id,batch_id,movement_type,quantity,movement_date,item_balance) SELECT t.id,b.product_id,b.id,'RECEIVED',?,?,? FROM batches b JOIN products p ON p.id=b.product_id JOIN stock_transactions t ON t.idempotency_key=? WHERE b.stockroom_batch_id=?").bind(opening,stamp.slice(0,10),opening,key,batch))
+    }
+  }
   if(decision==='APPROVE'&&row.request_type==='RECEIPT'){
     const lines=Array.isArray(p.items)?p.items as {productId:number;quantity:number;expiry:string}[]:[p as unknown as {productId:number;quantity:number;expiry:string}]
     stmts.push(c.env.DB.prepare("INSERT INTO stock_transactions(transaction_type,reference_number,counterparty,recorded_by,remarks,idempotency_key) VALUES('RECEIPT',?,?,?, ?,?)").bind(p.reference||null,p.party,account.display_name,`Approved request #${id}`,key))
@@ -235,7 +246,20 @@ app.post('/requests/:id/decision',async c=>{
   if(decision==='APPROVE'&&row.request_type==='ISSUE'){
     const date=stamp.slice(0,10),rawItems=Array.isArray(p.items)?p.items as {productId:number;quantity:number}[]:[p as unknown as {productId:number;quantity:number}],quantities=new Map<number,number>();for(const line of rawItems)quantities.set(Number(line.productId),(quantities.get(Number(line.productId))??0)+Number(line.quantity))
     const issueLines:{productId:number;quantity:number;allocations:{id:number;batch:string;quantity:number}[]}[]=[]
-    for(const [productId,qty] of quantities){if(!positiveInt(productId)||!positiveInt(qty))return fail(c,409,'INVALID_ISSUE_REQUEST','This issue request has invalid item lines and cannot be approved.');const batches=await c.env.DB.prepare('SELECT id,stockroom_batch_id,quantity_on_hand FROM batches WHERE product_id=? AND expiry_date IS NOT NULL AND date(expiry_date)>=date(?) AND quantity_on_hand>0 ORDER BY date(expiry_date),id').bind(productId,date).all<{id:number;stockroom_batch_id:string;quantity_on_hand:number}>();let remain=qty;const allocations:{id:number;batch:string;quantity:number}[]=[];for(const batch of batches.results){if(!remain)break;const take=Math.min(remain,batch.quantity_on_hand);allocations.push({id:batch.id,batch:batch.stockroom_batch_id,quantity:take});remain-=take}if(remain)return fail(c,409,'INSUFFICIENT_ELIGIBLE_STOCK',`Only ${qty-remain} unexpired units of item ${productId} remain; decline this request or ask the Member to resubmit.`);issueLines.push({productId,quantity:qty,allocations})}
+    for(const [productId,quantity] of quantities){
+      const batches=await c.env.DB.prepare('SELECT id,stockroom_batch_id,quantity_on_hand FROM batches WHERE product_id=? AND expiry_date IS NOT NULL AND date(expiry_date)>=date(?) AND quantity_on_hand>0 ORDER BY date(expiry_date),id').bind(productId,date).all<{id:number;stockroom_batch_id:string;quantity_on_hand:number}>()
+      const openingBatches=await c.env.DB.prepare("SELECT id,stockroom_batch_id,quantity_on_hand FROM batches WHERE product_id=? AND expiry_date IS NULL AND supplier_batch_number='OPENING BALANCE' AND quantity_on_hand>0 ORDER BY id").bind(productId).all<{id:number;stockroom_batch_id:string;quantity_on_hand:number}>()
+      let remaining=quantity
+      const allocations:{id:number;batch:string;quantity:number}[]=[]
+      for(const batch of [...batches.results,...openingBatches.results]){
+        if(!remaining)break
+        const take=Math.min(remaining,batch.quantity_on_hand)
+        allocations.push({id:batch.id,batch:batch.stockroom_batch_id,quantity:take})
+        remaining-=take
+      }
+      if(remaining)return fail(c,409,'INSUFFICIENT_ELIGIBLE_STOCK',`Only ${quantity-remaining} eligible units of item ${productId} can be issued.`)
+      issueLines.push({productId,quantity,allocations})
+    }
     stmts.push(c.env.DB.prepare("INSERT INTO stock_transactions(transaction_type,reference_number,counterparty,recorded_by,remarks,idempotency_key) VALUES('ISSUE',?,?,?, ?,?)").bind(p.reference||null,p.party,account.display_name,`Approved request #${id}`,key))
     for(const line of issueLines){let balance=(await c.env.DB.prepare('SELECT COALESCE(SUM(quantity_on_hand),0) quantity FROM batches WHERE product_id=?').bind(line.productId).first<{quantity:number}>())!.quantity;for(const a of line.allocations){balance-=a.quantity;stmts.push(c.env.DB.prepare("INSERT INTO stock_movements(transaction_id,product_id,batch_id,movement_type,quantity,movement_date,item_balance) SELECT t.id,?,?, 'ISSUED',?,?,? FROM stock_transactions t WHERE t.idempotency_key=?").bind(line.productId,a.id,a.quantity,date,balance,key),c.env.DB.prepare('UPDATE batches SET quantity_on_hand=quantity_on_hand-? WHERE id=? AND quantity_on_hand>=?').bind(a.quantity,a.id,a.quantity))}}
   }
@@ -246,9 +270,15 @@ app.post('/requests/:id/decision',async c=>{
 })
 app.post('/items',async c=>{
   const b=await getBody(c);if(!b)return fail(c,400,'INVALID_JSON','Request body must be valid JSON.')
-  const code=text(b.code),name=text(b.name),unit=text(b.unit),brand=text(b.brand),minimum=b.minimum
-  if(!code||!name||!unit||typeof minimum!=='number'||!Number.isSafeInteger(minimum)||minimum<0)return fail(c,400,'VALIDATION_ERROR','Item code, name, unit, and nonnegative whole-number minimum are required.')
-  try{const r=await c.env.DB.prepare('INSERT INTO products(item_code,item_name,unit,brand,minimum_stock) VALUES(?,?,?,?,?)').bind(code,name,unit,brand||null,minimum).run();return c.json({id:r.meta.last_row_id,code,name,unit,brand:brand||'â€”',minimum,quantity:0},201)}catch(e){const m=e instanceof Error?e.message:'';if(m.includes('UNIQUE'))return fail(c,409,'ITEM_CODE_EXISTS','That item code already exists.');console.error(JSON.stringify({event:'item_create_failed',error:m}));return fail(c,500,'ITEM_CREATE_FAILED','Could not save this item.')}
+  const code=text(b.code),name=text(b.name),unit=text(b.unit),brand=text(b.brand),minimum=b.minimum,storeLocation=text(b.storeLocation),openingBalance=b.openingBalance
+  if(!code||code.length>80||!name||name.length>160||!unit||unit.length>80||brand.length>160||storeLocation.length>160||typeof minimum!=='number'||!Number.isSafeInteger(minimum)||minimum<0||typeof openingBalance!=='number'||!Number.isSafeInteger(openingBalance)||openingBalance<0)return fail(c,400,'VALIDATION_ERROR','Enter valid item details, a nonnegative whole-number minimum and opening balance, and a store/location under 160 characters.')
+  const key=text(b.idempotencyKey)||crypto.randomUUID(),openingBatch=`OB-${new Date().toISOString().slice(0,10).replaceAll('-','')}-${crypto.randomUUID().slice(0,8).toUpperCase()}`,stamp=new Date().toISOString()
+  try{
+    const statements:D1PreparedStatement[]=[c.env.DB.prepare('INSERT INTO products(item_code,item_name,unit,brand,minimum_stock,store_location,opening_balance) VALUES(?,?,?,?,?,?,?)').bind(code,name,unit,brand||null,minimum,storeLocation||null,openingBalance)]
+    if(openingBalance>0)statements.push(c.env.DB.prepare('INSERT INTO batches(stockroom_batch_id,product_id,supplier_id,supplier_batch_number,expiry_date,quantity_on_hand) SELECT ?,id,NULL,\'OPENING BALANCE\',NULL,? FROM products WHERE item_code=? COLLATE NOCASE').bind(openingBatch,openingBalance,code),c.env.DB.prepare("INSERT INTO stock_transactions(transaction_type,reference_number,counterparty,recorded_by,remarks,idempotency_key,created_at) VALUES('RECEIPT',?,?,?, ?,?,?)").bind(`OPENING:${code}`,storeLocation||'Opening balance',c.get('account').display_name,`Opening balance for ${code}`,key,stamp),c.env.DB.prepare("INSERT INTO stock_movements(transaction_id,product_id,batch_id,movement_type,quantity,movement_date,item_balance,created_at) SELECT t.id,b.product_id,b.id,'RECEIVED',?,?,?,? FROM batches b JOIN products p ON p.id=b.product_id JOIN stock_transactions t ON t.idempotency_key=? WHERE b.stockroom_batch_id=?").bind(openingBalance,stamp.slice(0,10),openingBalance,stamp,key,openingBatch))
+    await c.env.DB.batch(statements)
+    return c.json({code,name,unit,brand:brand||'—',minimum,storeLocation,openingBalance,quantity:openingBalance},201)
+  }catch(e){const m=e instanceof Error?e.message:'';if(m.includes('UNIQUE'))return fail(c,409,'ITEM_CODE_EXISTS','That item code already exists.');console.error(JSON.stringify({event:'item_create_failed',error:m}));return fail(c,500,'ITEM_CREATE_FAILED','Could not save this item.')}
 })
 app.post('/suppliers',async c=>{
   const b=await getBody(c);if(!b)return fail(c,400,'INVALID_JSON','Request body must be valid JSON.')
@@ -297,7 +327,20 @@ app.post('/issues',async c=>{
     for(const item of items){if(!item||typeof item!=='object')return fail(c,400,'VALIDATION_ERROR','Every issue line needs an item and quantity.');const line=item as Record<string,unknown>;if(!positiveInt(line.productId)||!positiveInt(line.quantity))return fail(c,400,'VALIDATION_ERROR','Every issue line needs an item and positive whole-number quantity.');if(!await c.env.DB.prepare('SELECT id FROM products WHERE id=? AND active=1').bind(line.productId).first())return fail(c,404,'ITEM_NOT_FOUND','One selected item does not exist.');normalized.push({productId:line.productId,quantity:line.quantity})}
     const quantities=new Map<number,number>();for(const line of normalized)quantities.set(line.productId,(quantities.get(line.productId)??0)+line.quantity)
     const issueLines:{productId:number;quantity:number;allocations:{id:number;batch:string;quantity:number}[]}[]=[]
-    for(const [productId,quantity] of quantities){const batches=await c.env.DB.prepare('SELECT id,stockroom_batch_id,quantity_on_hand FROM batches WHERE product_id=? AND expiry_date IS NOT NULL AND date(expiry_date)>=date(?) AND quantity_on_hand>0 ORDER BY date(expiry_date),id').bind(productId,date).all<{id:number;stockroom_batch_id:string;quantity_on_hand:number}>();let remaining=quantity;const allocations:{id:number;batch:string;quantity:number}[]=[];for(const batch of batches.results){if(!remaining)break;const take=Math.min(remaining,batch.quantity_on_hand);allocations.push({id:batch.id,batch:batch.stockroom_batch_id,quantity:take});remaining-=take}if(remaining)return fail(c,409,'INSUFFICIENT_ELIGIBLE_STOCK',`Only ${quantity-remaining} unexpired units of item ${productId} can be issued.`);issueLines.push({productId,quantity,allocations})}
+    for(const [productId,quantity] of quantities){
+      const batches=await c.env.DB.prepare('SELECT id,stockroom_batch_id,quantity_on_hand FROM batches WHERE product_id=? AND expiry_date IS NOT NULL AND date(expiry_date)>=date(?) AND quantity_on_hand>0 ORDER BY date(expiry_date),id').bind(productId,date).all<{id:number;stockroom_batch_id:string;quantity_on_hand:number}>()
+      const openingBatches=await c.env.DB.prepare("SELECT id,stockroom_batch_id,quantity_on_hand FROM batches WHERE product_id=? AND expiry_date IS NULL AND supplier_batch_number='OPENING BALANCE' AND quantity_on_hand>0 ORDER BY id").bind(productId).all<{id:number;stockroom_batch_id:string;quantity_on_hand:number}>()
+      let remaining=quantity
+      const allocations:{id:number;batch:string;quantity:number}[]=[]
+      for(const batch of [...batches.results,...openingBatches.results]){
+        if(!remaining)break
+        const take=Math.min(remaining,batch.quantity_on_hand)
+        allocations.push({id:batch.id,batch:batch.stockroom_batch_id,quantity:take})
+        remaining-=take
+      }
+      if(remaining)return fail(c,409,'INSUFFICIENT_ELIGIBLE_STOCK',`Only ${quantity-remaining} eligible units of item ${productId} can be issued.`)
+      issueLines.push({productId,quantity,allocations})
+    }
     const statements=[c.env.DB.prepare("INSERT INTO stock_transactions(transaction_type,reference_number,counterparty,recorded_by,remarks,idempotency_key) VALUES('ISSUE',?,?,?, ?,?)").bind(reference||null,party,'Local development user',text(b.remarks)||null,key)]
     for(const line of issueLines){let balance=Number((await c.env.DB.prepare('SELECT COALESCE(SUM(quantity_on_hand),0) quantity FROM batches WHERE product_id=?').bind(line.productId).first<{quantity:number}>())?.quantity??0);for(const a of line.allocations){balance-=a.quantity;statements.push(c.env.DB.prepare("INSERT INTO stock_movements(transaction_id,product_id,batch_id,movement_type,quantity,movement_date,item_balance) SELECT t.id,?,?, 'ISSUED',?,?,? FROM stock_transactions t WHERE t.idempotency_key=?").bind(line.productId,a.id,a.quantity,date,balance,key));statements.push(c.env.DB.prepare('UPDATE batches SET quantity_on_hand=quantity_on_hand-? WHERE id=? AND quantity_on_hand>=?').bind(a.quantity,a.id,a.quantity))}}
     await c.env.DB.batch(statements)
