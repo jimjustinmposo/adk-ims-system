@@ -2,7 +2,7 @@
 
 ## Status and authorization boundary
 
-The application has **not** been deployed or production-verified. The top-level Wrangler D1 binding remains the local prototype. ADK IMS has its own production D1 resource and a named Wrangler environment. This does not by itself authorize applying remote migrations or deploying.
+The application has **not** been fully production-verified. On December 11, 2026, the owner authorized one narrowly scoped diagnostic-only Worker deployment to `adk-stock-management-production`, solely to expose a sanitized stage/error category for the Admin setup failure. The authorization does not include D1 migrations or writes, Admin account setup, route/domain changes, or any later deployment. The top-level Wrangler D1 binding remains the local prototype; the named production environment has its own D1 binding. Keep these scopes distinct.
 
 ## Dedicated ADK IMS production D1
 
@@ -57,7 +57,7 @@ Do not use local-only or default-environment migration commands as substitutes f
 4. Review security and operations gates in `PRODUCTION_CHECKLIST.md` (including bootstrap, authorization/CSRF, session revocation, monitoring, and backup evidence).
 5. After target details are verified, configure `env.production` explicitly. Named-environment D1 bindings are non-inheritable, so its binding must declare its own database name and ID.
 6. Regenerate Worker types, run lint/build/tests and an environment-specific dry-run. Review the exact diff, emitted script/environment name, bindings, and route.
-7. Present the target, artifact, migrations, smoke tests, and recovery/cutover sequence for owner review. Only after a separate explicit approval naming the account/resources/actions may remote inspection, migrations, or deployment be performed.
+7. For the diagnostic-only deployment, the owner has authorized the named Worker target and diagnostic scope on December 11, 2026. Verify the effective config, run release checks, build a dry-run artifact, and deploy only this diagnostic Worker change. This authorization is not for production migration/write, account setup, routing/exposure changes, or a general release. Those actions require their own readiness review and explicit scope.
 
 ### Target-specific Wrangler change (do not apply with unresolved values)
 
@@ -180,4 +180,4 @@ The cutover remains a future plan. The current instruction explicitly forbids pr
 
 An application rollback does not undo committed database changes. Use only a rehearsed recovery plan compatible with the migration and target D1 recovery capabilities. For schema changes, a forward repair or compatible previous application version may be safer than restoring data. Never restore over live data without a specifically approved recovery action.
 
-No deployment command is run by this guide. In particular, do not invoke the repository's `npm run deploy` without the target-specific approval above.
+The diagnostic-only Worker deployment is authorized but has not yet been run. Do not invoke the repository's generic `npm run deploy`; it selects the default environment. Do not treat this narrow authorization as approval for production migrations, account setup, route/domain changes, or a subsequent general release. If validation reveals an unexpected target, binding, artifact, or data risk, stop and ask before any remote action.

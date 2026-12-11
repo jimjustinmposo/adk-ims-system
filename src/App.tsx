@@ -34,6 +34,7 @@ function App() {
   const [setupRequired, setSetupRequired] = useState<boolean | null>(null)
   const [authReady, setAuthReady] = useState(false)
   const [authForm, setAuthForm] = useState({ displayName: '', email: '', password: '' })
+  const [setupKey, setSetupKey] = useState('')
   const [authBusy, setAuthBusy] = useState(false)
   const [authError, setAuthError] = useState('')
   const [view, setView] = useState<View>('dashboard')
@@ -221,16 +222,16 @@ function App() {
   async function submitAuth(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault(); setAuthBusy(true); setAuthError('')
     try {
-      const response = await fetch(setupRequired ? '/api/auth/setup' : '/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(authForm) })
+      const response = await fetch(setupRequired ? '/api/auth/setup' : '/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json', ...(setupRequired ? { 'X-Admin-Setup-Key': setupKey } : {}) }, body: JSON.stringify(authForm) })
       const result = await response.json() as { account?: Account; error?: { message?: string } }
       if (!response.ok || !result.account) throw new Error(result.error?.message ?? 'Could not sign in.')
-      setAccount(result.account); setSetupRequired(false); setAuthForm({ displayName: '', email: '', password: '' })
+      setAccount(result.account); setSetupRequired(false); setAuthForm({ displayName: '', email: '', password: '' }); setSetupKey('')
     } catch (error) { setAuthError(error instanceof Error ? error.message : 'Could not sign in.') }
     finally { setAuthBusy(false) }
   }
 
   if (!authReady) return <main className="auth-shell"><section className="auth-card"><div className="brand-mark">S<span>+</span></div><p>Connecting to the local account service…</p></section></main>
-  if (!account) return <main className="auth-shell"><section className="auth-card"><div className="brand-mark">S<span>+</span></div><p className="auth-kicker">STOCKROOM · LOCAL DATABASE</p><h1>{setupRequired ? 'Set up your Admin account' : 'Sign in to Stockroom'}</h1><p>{setupRequired ? 'This one-time setup creates the first Admin for this local database.' : 'Sign in to access the shared local inventory.'}</p>{authError && <div className="auth-error" role="alert">{authError}</div>}<form className="auth-form" onSubmit={submitAuth}>{setupRequired && <label className="field"><span>Display name</span><input autoComplete="name" required maxLength={120} value={authForm.displayName} onChange={e=>setAuthForm({...authForm,displayName:e.target.value})}/></label>}<label className="field"><span>Email</span><input type="email" autoComplete="email" required maxLength={254} value={authForm.email} onChange={e=>setAuthForm({...authForm,email:e.target.value})}/></label><label className="field"><span>Password {setupRequired && '(at least 6 characters)'}</span><input type="password" autoComplete={setupRequired?'new-password':'current-password'} required minLength={setupRequired?6:1} maxLength={128} value={authForm.password} onChange={e=>setAuthForm({...authForm,password:e.target.value})}/></label><button className="button primary auth-submit" disabled={authBusy}>{authBusy?'Please wait…':setupRequired?'Create Admin account':'Sign in'}</button></form><p className="auth-safety">Local development only. Do not use a password you use elsewhere.</p></section></main>
+  if (!account) return <main className="auth-shell"><section className="auth-card"><div className="brand-mark">S<span>+</span></div><p className="auth-kicker">STOCKROOM · ADK IMS</p><h1>{setupRequired ? 'Set up your Admin account' : 'Sign in to Stockroom'}</h1><p>{setupRequired ? 'Create the first Admin account for this production database.' : 'Sign in to access ADK IMS inventory.'}</p>{authError && <div className="auth-error" role="alert">{authError}</div>}<form className="auth-form" onSubmit={submitAuth}>{setupRequired && <><label className="field"><span>One-time setup key</span><input type="password" autoComplete="off" required value={setupKey} onChange={e=>setSetupKey(e.target.value)}/></label><label className="field"><span>Display name</span><input autoComplete="name" required maxLength={120} value={authForm.displayName} onChange={e=>setAuthForm({...authForm,displayName:e.target.value})}/></label></>}<label className="field"><span>Email</span><input type="email" autoComplete="email" required maxLength={254} value={authForm.email} onChange={e=>setAuthForm({...authForm,email:e.target.value})}/></label><label className="field"><span>Password {setupRequired && '(at least 6 characters)'}</span><input type="password" autoComplete={setupRequired?'new-password':'current-password'} required minLength={setupRequired?6:1} maxLength={128} value={authForm.password} onChange={e=>setAuthForm({...authForm,password:e.target.value})}/></label><button className="button primary auth-submit" disabled={authBusy}>{authBusy?'Please wait…':setupRequired?'Create Admin account':'Sign in'}</button></form><p className="auth-safety">Your setup key is temporary. Never reuse your Admin password elsewhere.</p></section></main>
 
   const lowStock = totals.filter((item) => item.quantity <= item.minimum)
   const expiryCutoff = new Date(new Date(`${today()}T12:00:00Z`).getTime() + 86400000 * Number(days)).toISOString().slice(0, 10)

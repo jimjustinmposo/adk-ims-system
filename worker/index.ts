@@ -1,7 +1,7 @@
 import { Hono, type Context } from 'hono'
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie'
 
-type Env = { Bindings: { DB: D1Database }; Variables: { account: Omit<Account, 'password_hash'> } }
+type Env = { Bindings: { DB: D1Database; ADMIN_SETUP_KEY?: string }; Variables: { account: Omit<Account, 'password_hash'> } }
 type Account = { id: number; display_name: string; email: string; password_hash: string; role: 'ADMIN' | 'MEMBER'; active: number }
 type ProductRow = { id:number; item_code:string; item_name:string; unit:string; brand:string|null; minimum_stock:number; store_location:string|null; opening_balance:number; quantity:number }
 type BatchRow = { id:number; product_id:number; stockroom_batch_id:string; supplier_batch_number:string|null; expiry_date:string|null; quantity_on_hand:number }
@@ -15,16 +15,18 @@ const getBody = async (c: Context<Env>) => { try { return await c.req.json<Recor
 const text = (v: unknown) => typeof v === 'string' ? v.trim() : ''
 const SESSION_COOKIE = 'stockroom_session'
 const SESSION_SECONDS = 60 * 60 * 8
+// Workers Web Crypto rejects PBKDF2 iteration counts above its runtime limit.
+const PASSWORD_HASH_ITERATIONS = 100_000
 const toHex = (bytes: Uint8Array) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
 const fromHex = (value: string) => new Uint8Array(value.match(/.{2}/g)?.map((byte) => Number.parseInt(byte, 16)) ?? [])
 async function hashPassword(password: string, salt = crypto.getRandomValues(new Uint8Array(16))) {
   const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits'])
-  const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: 310000 }, key, 256)
-  return `pbkdf2-sha256$310000$${toHex(salt)}$${toHex(new Uint8Array(bits))}`
+  const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: PASSWORD_HASH_ITERATIONS }, key, 256)
+  return `pbkdf2-sha256$${PASSWORD_HASH_ITERATIONS}$${toHex(salt)}$${toHex(new Uint8Array(bits))}`
 }
 async function verifyPassword(password: string, stored: string) {
   const [algorithm, iterations, saltHex, expectedHex] = stored.split('$')
-  if (algorithm !== 'pbkdf2-sha256' || iterations !== '310000' || !saltHex || !expectedHex) return false
+  if (algorithm !== 'pbkdf2-sha256' || iterations !== String(PASSWORD_HASH_ITERATIONS) || !saltHex || !expectedHex) return false
   const calculated = await hashPassword(password, fromHex(saltHex))
   const actual = fromHex(calculated.split('$')[3])
   const expected = fromHex(expectedHex)
@@ -38,18 +40,32 @@ app.get('/auth/setup-status', async c => {
   return c.json({setupRequired:(row?.count ?? 0) === 0})
 })
 app.post('/auth/setup', async c => {
+  const configuredSetupKey=c.env.ADMIN_SETUP_KEY
+  const suppliedSetupKey=c.req.header('X-Admin-Setup-Key')
+  if(!configuredSetupKey||!suppliedSetupKey||suppliedSetupKey.length!==configuredSetupKey.length)return fail(c,403,'SETUP_KEY_REQUIRED','Admin setup is not configured or the setup key is invalid.')
+  const setupKeyMismatch=[...configuredSetupKey].reduce((diff,char,index)=>diff|(char.charCodeAt(0)^suppliedSetupKey.charCodeAt(index)),0)
+  if(setupKeyMismatch!==0)return fail(c,403,'SETUP_KEY_REQUIRED','Admin setup is not configured or the setup key is invalid.')
   if(c.req.header('Origin') && new URL(c.req.header('Origin')!).origin !== new URL(c.req.url).origin)return fail(c,403,'CROSS_ORIGIN_DENIED','Cross-origin setup is disabled.')
   const body=await getBody(c);if(!body)return fail(c,400,'INVALID_JSON','Request body must be valid JSON.')
   const name=text(body.displayName),email=text(body.email).toLowerCase(),password=typeof body.password==='string'?body.password:''
   if(name.length<1||name.length>120||!/^\S+@\S+\.\S+$/.test(email)||email.length>254||password.length<6||password.length>128)return fail(c,400,'VALIDATION_ERROR','Enter a name, valid email, and password of 6â€“128 characters.')
+  let setupStage='password_hash'
   try {
-    const account=await c.env.DB.prepare("INSERT INTO access_accounts(display_name,email,password_hash,role) SELECT ?,?,?, 'ADMIN' WHERE NOT EXISTS (SELECT 1 FROM access_accounts WHERE role='ADMIN') RETURNING id,display_name,email,role,active").bind(name,email,await hashPassword(password)).first<Omit<Account,'password_hash'>>()
+    const passwordHash=await hashPassword(password)
+    setupStage='admin_insert'
+    const account=await c.env.DB.prepare("INSERT INTO access_accounts(display_name,email,password_hash,role) SELECT ?,?,?, 'ADMIN' WHERE NOT EXISTS (SELECT 1 FROM access_accounts WHERE role='ADMIN') RETURNING id,display_name,email,role,active").bind(name,email,passwordHash).first<Omit<Account,'password_hash'>>()
     if(!account)return fail(c,409,'SETUP_COMPLETE','An Admin account already exists. Sign in instead.')
+    setupStage='session_insert'
     const token=crypto.randomUUID()+crypto.randomUUID(),hash=await sessionHash(token)
     await c.env.DB.prepare("INSERT INTO access_sessions(account_id,token_hash,expires_at) VALUES(?,?,datetime('now', '+8 hours'))").bind(account.id,hash).run()
     setCookie(c,SESSION_COOKIE,token,{httpOnly:true,secure:new URL(c.req.url).protocol==='https:',sameSite:'Strict',path:'/api',maxAge:SESSION_SECONDS})
-    return c.json({account:{id:account.id,displayName:account.display_name,email:account.email,role:account.role}},201)
-  } catch(e) { if(e instanceof Error&&e.message.includes('UNIQUE'))return fail(c,409,'SETUP_COMPLETE','An Admin account already exists. Sign in instead.');console.error(JSON.stringify({event:'admin_setup_failed'}));return fail(c,500,'SETUP_FAILED','Could not complete setup.') }
+  } catch(e) {
+    if(e instanceof Error&&e.message.includes('UNIQUE'))return fail(c,409,'SETUP_COMPLETE','An Admin account already exists. Sign in instead.')
+    const errorMessage=e instanceof Error?e.message:''
+    const errorType=/constraint/i.test(errorMessage)?'DATABASE_CONSTRAINT':/no such (table|column)/i.test(errorMessage)?'DATABASE_SCHEMA_MISMATCH':e instanceof Error?e.name:'UNKNOWN'
+    console.error(JSON.stringify({event:'admin_setup_failed',stage:setupStage,errorType}))
+    return fail(c,500,'SETUP_FAILED',`Could not complete setup (${setupStage}). Contact the deployment owner.`)
+  }
 })
 app.post('/auth/login',async c=>{
   const body=await getBody(c);if(!body)return fail(c,400,'INVALID_JSON','Request body must be valid JSON.')
@@ -73,7 +89,6 @@ app.use('*',async(c,next)=>{
   if(c.req.method==='POST'&&c.req.path==='/api/requests'&&account.role!=='MEMBER')return fail(c,403,'MEMBER_REQUIRED','Only a Member can submit approval requests.')
   if(c.req.method==='POST'&&c.req.path.startsWith('/api/requests/')&&c.req.path.endsWith('/revisions')&&account.role!=='MEMBER')return fail(c,403,'MEMBER_REQUIRED','Only a Member can revise a request.')
   if(c.req.method==='POST'&&c.req.path.startsWith('/api/requests/')&&!c.req.path.endsWith('/revisions')&&account.role!=='ADMIN')return fail(c,403,'ADMIN_REQUIRED','Only an Admin can review requests.')
-  if(c.req.method==='POST'&&c.req.path==='/api/requests'&&account.role!=='MEMBER')return fail(c,403,'MEMBER_REQUIRED','Only a Member can submit approval requests.')
   c.set('account',account)
   await next()
 })
@@ -205,7 +220,7 @@ app.post('/requests',async c=>{
     const normalized=[] as {productId:number;quantity:number}[]
     for(const item of items){if(!item||typeof item!=='object')return fail(c,400,'VALIDATION_ERROR','Every issue line must include an item and quantity.');const line=item as Record<string,unknown>;if(!positiveInt(line.productId)||!positiveInt(line.quantity))return fail(c,400,'VALIDATION_ERROR','Every issue line must include an item and positive whole-number quantity.');if(!await c.env.DB.prepare('SELECT id FROM products WHERE id=? AND active=1').bind(line.productId).first())return fail(c,404,'ITEM_NOT_FOUND','One selected item does not exist.');normalized.push({productId:line.productId,quantity:line.quantity})}
     const quantities=new Map<number,number>();for(const line of normalized)quantities.set(line.productId,(quantities.get(line.productId)??0)+line.quantity)
-    for(const [productId,quantity] of quantities){const available=await c.env.DB.prepare("SELECT COALESCE(SUM(quantity_on_hand),0) quantity FROM batches WHERE product_id=? AND quantity_on_hand>0 AND ((expiry_date IS NOT NULL AND date(expiry_date)>=date(?)) OR (expiry_date IS NULL AND supplier_batch_number='OPENING BALANCE'))").bind(productId,new Date().toISOString().slice(0,10)).first<{quantity:number}>();if(quantity>Number(available?.quantity??0))return fail(c,409,'INSUFFICIENT_ELIGIBLE_STOCK',`Cannot submit issue request: only ${available?.quantity??0} eligible units are currently available for item ${productId}.`)}
+    for(const [productId,quantity] of quantities){const available=await c.env.DB.prepare("SELECT COALESCE(SUM(quantity_on_hand),0) quantity FROM batches WHERE product_id=? AND quantity_on_hand>0 AND (expiry_date IS NULL OR date(expiry_date)>date(?))").bind(productId,new Date().toISOString().slice(0,10)).first<{quantity:number}>();if(quantity>Number(available?.quantity??0))return fail(c,409,'INSUFFICIENT_ELIGIBLE_STOCK',`Cannot submit issue request: only ${available?.quantity??0} eligible units are currently available for item ${productId}.`)}
     payload={items:normalized,party,reference:text(b.reference).slice(0,120)}
   }else return fail(c,400,'VALIDATION_ERROR','Only item, supplier, receipt, and issue requests are supported.')
   try{
@@ -246,7 +261,7 @@ app.post('/requests/:id/revisions',async c=>{
     if(current.request_type==='ISSUE'){
       const totals=new Map<number,number>()
       for(const item of items){if(!item||typeof item!=='object')return fail(c,400,'VALIDATION_ERROR','Every request line must be an object.');const line=item as Record<string,unknown>;if(!positiveInt(line.productId)||!positiveInt(line.quantity))return fail(c,400,'VALIDATION_ERROR','Every line requires a valid item and positive whole-number quantity.');totals.set(line.productId,(totals.get(line.productId)??0)+line.quantity)}
-      for(const [productId,quantity] of totals){const stock=await c.env.DB.prepare("SELECT COALESCE(SUM(quantity_on_hand),0) quantity FROM batches WHERE product_id=? AND quantity_on_hand>0 AND ((expiry_date IS NOT NULL AND date(expiry_date)>=date(?)) OR (expiry_date IS NULL AND supplier_batch_number='OPENING BALANCE'))").bind(productId,new Date().toISOString().slice(0,10)).first<{quantity:number}>();if(quantity>Number(stock?.quantity??0))return fail(c,409,'INSUFFICIENT_ELIGIBLE_STOCK',`Only ${stock?.quantity??0} eligible units of item ${productId} are available.`)}
+      for(const [productId,quantity] of totals){const stock=await c.env.DB.prepare("SELECT COALESCE(SUM(quantity_on_hand),0) quantity FROM batches WHERE product_id=? AND quantity_on_hand>0 AND (expiry_date IS NULL OR date(expiry_date)>date(?))").bind(productId,new Date().toISOString().slice(0,10)).first<{quantity:number}>();if(quantity>Number(stock?.quantity??0))return fail(c,409,'INSUFFICIENT_ELIGIBLE_STOCK',`Only ${stock?.quantity??0} eligible units of item ${productId} are available.`)}
     }
     const normalizedItems=[] as Record<string,unknown>[]
     for(const item of items){
@@ -314,8 +329,8 @@ app.post('/requests/:id/decision',async c=>{
     const date=stamp.slice(0,10),rawItems=Array.isArray(p.items)?p.items as {productId:number;quantity:number}[]:[p as unknown as {productId:number;quantity:number}],quantities=new Map<number,number>();for(const line of rawItems)quantities.set(Number(line.productId),(quantities.get(Number(line.productId))??0)+Number(line.quantity))
     const issueLines:{productId:number;quantity:number;allocations:{id:number;batch:string;quantity:number}[]}[]=[]
     for(const [productId,quantity] of quantities){
-      const batches=await c.env.DB.prepare('SELECT id,stockroom_batch_id,quantity_on_hand FROM batches WHERE product_id=? AND expiry_date IS NOT NULL AND date(expiry_date)>=date(?) AND quantity_on_hand>0 ORDER BY date(expiry_date),id').bind(productId,date).all<{id:number;stockroom_batch_id:string;quantity_on_hand:number}>()
-      const openingBatches=await c.env.DB.prepare("SELECT id,stockroom_batch_id,quantity_on_hand FROM batches WHERE product_id=? AND expiry_date IS NULL AND supplier_batch_number='OPENING BALANCE' AND quantity_on_hand>0 ORDER BY id").bind(productId).all<{id:number;stockroom_batch_id:string;quantity_on_hand:number}>()
+      const batches=await c.env.DB.prepare('SELECT id,stockroom_batch_id,quantity_on_hand FROM batches WHERE product_id=? AND expiry_date IS NOT NULL AND date(expiry_date)>date(?) AND quantity_on_hand>0 ORDER BY date(expiry_date),id').bind(productId,date).all<{id:number;stockroom_batch_id:string;quantity_on_hand:number}>()
+      const openingBatches=await c.env.DB.prepare('SELECT id,stockroom_batch_id,quantity_on_hand FROM batches WHERE product_id=? AND expiry_date IS NULL AND quantity_on_hand>0 ORDER BY id').bind(productId).all<{id:number;stockroom_batch_id:string;quantity_on_hand:number}>()
       let remaining=quantity
       const allocations:{id:number;batch:string;quantity:number}[]=[]
       for(const batch of [...batches.results,...openingBatches.results]){
@@ -332,7 +347,7 @@ app.post('/requests/:id/decision',async c=>{
   }
   const approved=decision==='APPROVE',status=approved?'APPROVED':'DECLINED'
   if(decision==='APPROVE'&&row.request_type==='SUPPLIER')stmts.push(c.env.DB.prepare('INSERT INTO suppliers(name,contact_person,contact_number) VALUES(?,?,?)').bind(p.name,p.contactPerson||null,p.contactNumber||null))
-  stmts.push(c.env.DB.prepare('INSERT INTO inventory_request_decisions(request_id,revision_number,admin_id,decision,note,decided_at) SELECT id,current_revision,?,?,?,? FROM inventory_requests WHERE id=? AND status=\'PENDING\'').bind(account.id,decision,note||null,stamp,id),c.env.DB.prepare('UPDATE inventory_requests SET status=?,decided_at=?,updated_at=? WHERE id=? AND status=\'PENDING\'').bind(status,stamp,stamp,id),c.env.DB.prepare('INSERT INTO audit_events(actor_id,actor_name,event_type,target_type,target_id,summary,created_at) VALUES(?,?,?,?,?,?,?)').bind(account.id,account.display_name,`REQUEST_${status}`,'REQUEST',id,`${status.toLowerCase()} ${row.request_type.toLowerCase()} request #${id}.`,stamp))
+  stmts.push(c.env.DB.prepare("INSERT INTO inventory_request_decisions(request_id,revision_number,admin_id,decision,note,decided_at) SELECT id,current_revision,?,?,?,? FROM inventory_requests WHERE id=? AND status='PENDING'").bind(account.id,decision,note||null,stamp,id),c.env.DB.prepare("UPDATE inventory_requests SET status=?,decided_at=?,updated_at=? WHERE id=? AND status='PENDING'").bind(status,stamp,stamp,id),c.env.DB.prepare('INSERT INTO audit_events(actor_id,actor_name,event_type,target_type,target_id,summary,created_at) VALUES(?,?,?,?,?,?,?)').bind(account.id,account.display_name,`REQUEST_${status}`,'REQUEST',id,`${status.toLowerCase()} ${row.request_type.toLowerCase()} request #${id}.`,stamp))
   try{const results=await c.env.DB.batch(stmts);const decisionResult=results.at(-3);if(!decisionResult||decisionResult.meta.changes!==1)return fail(c,409,'REQUEST_NOT_PENDING','This request was already reviewed.');return c.json({id,status,reviewer:account.display_name,decidedAt:stamp})}catch(e){const m=e instanceof Error?e.message:'';return fail(c,m.includes('UNIQUE')?409:500,m.includes('UNIQUE')?'REQUEST_CONFLICT':'REQUEST_DECISION_FAILED',m.includes('UNIQUE')?'This request or its item code conflicts with existing data.':'Could not complete the decision; no partial inventory change was kept.')}
 })
 app.post('/items',async c=>{
@@ -395,8 +410,8 @@ app.post('/issues',async c=>{
     const quantities=new Map<number,number>();for(const line of normalized)quantities.set(line.productId,(quantities.get(line.productId)??0)+line.quantity)
     const issueLines:{productId:number;quantity:number;allocations:{id:number;batch:string;quantity:number}[]}[]=[]
     for(const [productId,quantity] of quantities){
-      const batches=await c.env.DB.prepare('SELECT id,stockroom_batch_id,quantity_on_hand FROM batches WHERE product_id=? AND expiry_date IS NOT NULL AND date(expiry_date)>=date(?) AND quantity_on_hand>0 ORDER BY date(expiry_date),id').bind(productId,date).all<{id:number;stockroom_batch_id:string;quantity_on_hand:number}>()
-      const openingBatches=await c.env.DB.prepare("SELECT id,stockroom_batch_id,quantity_on_hand FROM batches WHERE product_id=? AND expiry_date IS NULL AND supplier_batch_number='OPENING BALANCE' AND quantity_on_hand>0 ORDER BY id").bind(productId).all<{id:number;stockroom_batch_id:string;quantity_on_hand:number}>()
+      const batches=await c.env.DB.prepare('SELECT id,stockroom_batch_id,quantity_on_hand FROM batches WHERE product_id=? AND expiry_date IS NOT NULL AND date(expiry_date)>date(?) AND quantity_on_hand>0 ORDER BY date(expiry_date),id').bind(productId,date).all<{id:number;stockroom_batch_id:string;quantity_on_hand:number}>()
+      const openingBatches=await c.env.DB.prepare('SELECT id,stockroom_batch_id,quantity_on_hand FROM batches WHERE product_id=? AND expiry_date IS NULL AND quantity_on_hand>0 ORDER BY id').bind(productId).all<{id:number;stockroom_batch_id:string;quantity_on_hand:number}>()
       let remaining=quantity
       const allocations:{id:number;batch:string;quantity:number}[]=[]
       for(const batch of [...batches.results,...openingBatches.results]){

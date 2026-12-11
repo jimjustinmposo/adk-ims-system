@@ -1,6 +1,6 @@
 # Production Readiness Checklist
 
-**Status: NOT READY / NOT DEPLOYED.** The local development/testing checkpoint is accepted and considered stable. Items below are production-readiness work, not local development blockers. This checklist is a plan, not evidence of production approval.
+**Status: NOT READY / NOT DEPLOYED.** The owner has authorized a diagnostic-only production Worker deployment on December 11, 2026; this does not authorize database migrations, setup/account creation, public exposure, or any other production change. The local development/testing checkpoint is accepted and considered stable. Remaining items below are factual production-readiness work, not approval gates that can be waived by editing this checklist.
 
 ## Short release checklist (evidence checked December 11, 2026)
 
@@ -26,13 +26,13 @@ This is the concise status for the five requested release gates. `[x]` means ver
    - [x] Local production build config targets Worker `adk-stock-management-production` and D1 `adk-ims-production` / `e2210906-2501-4082-80e5-714b2ba43834`; local Wrangler production dry-run completed without upload (per recorded preflight).
    - [x] Verify live production D1 resource identity read-only on December 11, 2026; hostname and Worker exposure settings remain unverified.
    - [ ] Verify recovery plan and migration-compatible rollback/forward-fix path.
-   - [ ] Obtain explicit approval naming the exact target and allowed migration/deployment actions.
+    - [x] Owner authorized a diagnostic-only Worker deployment to `adk-stock-management-production` on December 11, 2026. This approval is narrowly scoped and does not authorize production D1 migration/write, Admin setup, route/domain exposure, or subsequent deployments.
 5. **Deploy and smoke-test sign-in and main workflows**
    - [ ] Deploy the approved artifact to the approved production target.
    - [ ] Verify sign-in, Admin/Member access boundaries, and core inventory/request workflows against production.
    - [ ] Review logs and data-integrity checks; record release outcome.
 
-**Current decision: NO-GO.** Owner schema decisions are recorded; candidate baseline and schema-only SQL export/import rehearsal are complete on isolated D1. Production migration approval, populated-data recovery assurance, native recovery verification (if required), owner-only first-admin implementation, Worker compatibility, final target/exposure, application smoke tests, and separate deployment authorization remain open. No production migration or deployment has been performed.
+**Current release status: NOT READY.** Owner schema decisions are recorded; candidate baseline and schema-only SQL export/import rehearsal are complete on isolated D1. Production migration approval, populated-data recovery assurance, native recovery verification (if required), owner-only first-admin implementation, Worker compatibility, final target/exposure, and application smoke tests remain incomplete. The owner authorized a narrowly scoped diagnostic Worker deployment on December 11, 2026; it has not been performed. That authorization does not clear these readiness items or permit migration, account setup, or public exposure.
 
 ### Production D1 configuration and read-only verification — December 11, 2026
 
@@ -95,14 +95,12 @@ This is the concise status for the five requested release gates. `[x]` means ver
 - [x] First-admin approach selected: operational access gate; do not add a bootstrap-secret code change at this time.
 - [ ] Before the intended owner completes first-admin setup, explicitly prevent public access to the production Worker and version-preview URLs. A missing route alone is not sufficient: Cloudflare documents `workers_dev` as defaulting to `true` when no route is configured, and preview URLs follow the workers.dev setting unless explicitly configured.
 - [ ] Operational admin setup path — before any public route is enabled:
-    1. Keep the production Worker unpublished / without a public route and with `workers_dev` and preview URLs disabled (or owner-restricted via Cloudflare Access). Do not rely on an absent route alone.
-    2. Provide the intended owner a single restricted path to the production Worker (for example, a Cloudflare Access policy allowing only the owner's identity to reach `*` on the production hostname).
-    3. Owner navigates to the restricted setup URL; the UI calls `GET /api/auth/setup-status`, which returns `setupRequired: true` while no Admin row exists in `access_accounts`.
-    4. Owner submits `POST /api/auth/setup` with display name, email, and password (6–128 characters). The Worker conditionally inserts the first Admin only when no Admin exists, then issues a server-managed session cookie.
-    5. Verify `GET /api/auth/setup-status` now returns `setupRequired: false`, and that a second setup attempt returns `409 SETUP_COMPLETE`.
-    6. Owner provisions initial Member accounts through `POST /api/auth/members` (Admin-only). Members can then sign in at `POST /api/auth/login`.
-    7. After setup, review and explicitly approve the post-setup public/private access policy before enabling any public route. The setup endpoint remains publicly reachable by path if a route exists; it has no bootstrap secret or visible rate limit, so it must stay access-restricted until the owner confirms the intended access posture.
-    8. Record the owner identity, setup completion time, and approved access policy. Do not deploy publicly until this review is complete.
+    1. Set a high-entropy, temporary `ADMIN_SETUP_KEY` as a Cloudflare Worker **Secret Text** for production. Never place the Admin email/password in Variables or source control.
+    2. Keep the production Worker and preview/version URLs owner-restricted until setup is complete; a setup key is an additional gate, not a replacement for restricting exposure.
+    3. Owner opens the setup URL and enters the setup key, display name, email, and Admin password (6–128 characters). The key is sent in `X-Admin-Setup-Key`; the Worker conditionally inserts the first Admin only if none exists, then issues a server-managed session cookie.
+    4. Verify `GET /api/auth/setup-status` returns `setupRequired: false`, and a second setup attempt is denied. Remove the temporary setup secret after success and verify login still works.
+    5. Owner provisions initial Member accounts through `POST /api/auth/members` (Admin-only). Members can then sign in at `POST /api/auth/login`.
+    6. Review and explicitly approve the post-setup public/private access policy before enabling any public route. Do not deploy publicly until this review is complete.
 
 ## Environment and cutover readiness
 - [ ] Local/test/production bindings and Worker environment names are distinct and validated against owner-confirmed target identity.
@@ -118,11 +116,12 @@ This is the concise status for the five requested release gates. `[x]` means ver
 - [ ] Non-production deployment and smoke tests pass before production promotion.
 - [ ] Production promotion explicitly authorized and actually verified.
 
-## Pre-deployment stop gate (current)
-- [ ] **STOP:** database exists and UUID is configured, but production schema/migrations have not been applied. Do not run remote migrations until separately approved.
-- [ ] **STOP:** production migration history/schema has not been inspected; local migrations `0001`–`0010` do not prove remote state.
-- [ ] **STOP:** exact domain/route choice and target Cloudflare account have not been confirmed.
-- [ ] **STOP:** no backup/restore rehearsal or complete production security review evidence is established.
-- [ ] Review `DEPLOYMENT_GUIDE.md` production plan and target-specific Wrangler sketch; this plan itself grants no remote-operation authorization.
+## Deployment scope and remaining stop conditions
 
-No box is checked by implication. The local checkpoint acceptance does not authorize any remote or production operation above. Do not deploy until the production readiness work is complete and reviewed, and separate explicit target/action authorization is received.
+- [x] Owner explicitly authorized a diagnostic-only Worker deployment to `adk-stock-management-production` on December 11, 2026.
+- [ ] Before using that authorization, reconcile the local `worker/index.ts` change and run the production build, lint, and diff checks successfully.
+- [ ] Verify the Cloudflare account and deployed Worker identity with available authorized access. Current Cloudflare API architecture lookup was denied (403); do not infer successful identity verification from that failed request.
+- [ ] After a diagnostic deployment only, verify the deployed version and inspect its setup failure diagnostic. Do not repeat setup without reviewing the failure and confirming no partial account was created.
+- [ ] Production D1 migrations/writes, first-Admin creation, public routing/domain exposure, and any non-diagnostic deployment remain unauthorized and blocked pending their own readiness review and explicit scope approval.
+
+The narrow diagnostic deployment authorization is recorded; it does not waive factual safety checks or convert incomplete work into completed work. No database write or migration is authorized by this checklist.
