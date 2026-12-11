@@ -6,11 +6,13 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "build:production": "set CLOUDFLARE_ENV=production&& tsc -b && vite build",
     "lint": "oxlint",
     "db:migrate:local": "wrangler d1 migrations apply adk-stockroom-local --local",
     "db:seed:local": "wrangler d1 execute adk-stockroom-local --local --file=./migrations/0002_local_seed.sql",
     "preview": "npm run build && vite preview",
     "deploy": "npm run build && wrangler deploy",
+    "deploy:production": "set CLOUDFLARE_ENV=production&& npm run build:production && wrangler deploy",
     "cf-typegen": "wrangler types"
   },
   "dependencies": {

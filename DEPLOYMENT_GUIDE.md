@@ -2,9 +2,9 @@
 
 ## Status and authorization boundary
 
-The application has **not** been deployed or production-verified. The top-level Wrangler D1 binding remains the local prototype. An ADK IMS-only production environment is now prepared with an explicit placeholder D1 UUID; replace it with the ID returned by the create command below before invoking environment-specific commands. Creating the remote D1 database, applying remote migrations, and deployment are not authorized by preparing this plan.
+The application has **not** been deployed or production-verified. The top-level Wrangler D1 binding remains the local prototype. ADK IMS has its own production D1 resource and a named Wrangler environment. This does not by itself authorize applying remote migrations or deploying.
 
-## Dedicated ADK IMS production D1 (create only when ready)
+## Dedicated ADK IMS production D1
 
 The production database name is `adk-ims-production`. It was created in the connected Cloudflare account on **December 11, 2026**. The returned UUID is `e2210906-2501-4082-80e5-714b2ba43834`; read-only lookup confirmed the same name and UUID, with zero tables. It is a new ADK IMS D1 resource and was created independently, not by using or modifying another project's resources.
 
@@ -14,24 +14,9 @@ npx wrangler d1 create adk-ims-production
 
 **Already executed with approval.** Cloudflare returned the UUID shown above. Do not rerun this create command; the database exists.
 
-Wrangler will return the new database UUID. Copy that UUID into `wrangler.jsonc` at:
+**Production binding is now updated:** `wrangler.jsonc` â†’ `env.production.d1_databases[0].database_id` contains `e2210906-2501-4082-80e5-714b2ba43834`. The top-level local prototype ID remains unchanged. The production script name is `adk-stock-management-production`; it is separate from any other project's Worker. No production domain/route has been configured; that can be decided separately.
 
-```jsonc
-"env": {
-  "production": {
-    "d1_databases": [{
-      "binding": "DB",
-      "database_name": "adk-ims-production",
-      "database_id": "REPLACE-WITH-ADK-IMS-PRODUCTION-D1-UUID",
-      "migrations_dir": "migrations"
-    }]
-  }
-}
-```
-
-**Production binding is now updated:** `wrangler.jsonc` → `env.production.d1_databases[0].database_id` contains `e2210906-2501-4082-80e5-714b2ba43834`. The top-level local prototype ID remains unchanged. The production script name is `adk-stock-management-production`; it is separate from any other project's Worker. No production domain/route has been configured; that can be decided separately.
-
-### ADK IMS production migration commands (run only after UUID replacement and explicit approval)
+### ADK IMS production migration commands (review before running)
 
 From the repository root, first inspect the remote target's migration state:
 
@@ -45,7 +30,7 @@ After reviewing the target and pending migrations, apply the ADK IMS migrations:
 npx wrangler d1 migrations apply DB --env production --remote
 ```
 
-The `DB` argument selects the configured production binding. The `--env production --remote` flags are critical: they select the explicitly configured ADK IMS production D1 and remote execution. Do not run either command until the placeholder is replaced with the UUID returned by the ADK IMS create command and the target is verified. Applying migrations changes the remote database. These commands are documented for a later approved operation; they have **not** been run.
+The `DB` argument selects the configured production binding. The `--env production --remote` flags are critical: they select the explicitly configured ADK IMS production D1 and remote execution. Verify the selected database identity and inspect pending migrations before applying. Applying migrations changes the remote database. These commands are documented for a later approved operation; they have **not** been run.
 
 Local prototype migrations remain separate:
 
@@ -55,7 +40,7 @@ npm run db:migrate:local
 
 Do not use local-only or default-environment migration commands as substitutes for verifying the production target.
 
-## Production deployment plan (preparation only; no remote operations authorized)
+## Production deployment plan
 
 ### Verified inventory and exact target names
 

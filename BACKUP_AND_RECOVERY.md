@@ -4,6 +4,12 @@
 
 No remote/production database backup has been created or restored in this project work. Backup retention, recovery point objective (RPO), recovery time objective (RTO), and restore authorization are not yet set. Do not claim production recoverability until these are agreed and tested.
 
+## Local D1 rehearsal evidence — December 11, 2026
+
+The current schema files (`0001`, `0003`–`0010`, with local seed `0002` excluded) were replayed on an isolated Wrangler local D1. A local D1 export containing only disposable test supplier/product rows was imported into a second isolated local D1. The restored rows and migration ledger were verified, and `PRAGMA foreign_key_check` returned no violations. Wrangler used local resource locations; no remote export, write, restore, or deployment was performed.
+
+This validates the local export/import mechanics and local schema replay only. It does not validate a provider-supported production backup/restore mechanism, retention, access controls, RPO/RTO, or restoration to Cloudflare non-production D1. Those remain required before production use. Local rehearsal state is under ignored `.wrangler/adk-ims-recovery-rehearsal/`; the generated SQL backup contains disposable test data and must not be committed or used as a real backup.
+
 ## Before production data is accepted
 
 - Confirm the exact database and supported provider recovery features for that database.

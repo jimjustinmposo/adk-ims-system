@@ -35,7 +35,7 @@
 					"binding": "DB",
 					"database_name": "adk-ims-production",
 					"database_id": "e2210906-2501-4082-80e5-714b2ba43834",
-					"migrations_dir": "migrations"
+					"migrations_dir": "migrations/production"
 				}
 			]
 		}
