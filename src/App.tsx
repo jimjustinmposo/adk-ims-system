@@ -188,8 +188,17 @@ function App() {
         ]],
         [DecodeHintType.TRY_HARDER, true],
       ])
-      const reader = new BrowserMultiFormatReader(hints)
-      const controls = await reader.decodeFromConstraints({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } } }, video, (result, _error, activeControls) => {
+      const reader = new BrowserMultiFormatReader(hints, {
+        delayBetweenScanAttempts: 100,
+        delayBetweenScanSuccess: 100,
+      })
+      const videoConstraints = {
+        facingMode: { ideal: 'environment' },
+        width: { ideal: 1920 },
+        height: { ideal: 1080 },
+        focusMode: 'continuous',
+      } as MediaTrackConstraints & { focusMode: string }
+      const controls = await reader.decodeFromConstraints({ audio: false, video: videoConstraints }, video, (result, _error, activeControls) => {
         if (!result || generation !== scanGeneration.current) return
         const scannedCode = result.getText().trim()
         const matches = data.products.filter(product => product.code.trim().toLocaleLowerCase() === scannedCode.toLocaleLowerCase())
@@ -214,6 +223,16 @@ function App() {
       else {
         scannerControls.current = controls
         setScanActive(true)
+        try {
+          const track = video.srcObject instanceof MediaStream ? video.srcObject.getVideoTracks()[0] : undefined
+          const capabilities = track?.getCapabilities() as (MediaTrackCapabilities & { zoom?: { min: number; max: number } }) | undefined
+          if (track && capabilities?.zoom && capabilities.zoom.max > 1) {
+            const zoom = Math.min(capabilities.zoom.max, Math.max(capabilities.zoom.min, 1.5))
+            await track.applyConstraints({ advanced: [{ zoom } as MediaTrackConstraintSet] })
+          }
+        } catch {
+          // Continuous focus and zoom are optional; continue scanning without them.
+        }
       }
     } catch {
       if (generation === scanGeneration.current) {
