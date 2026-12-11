@@ -14,6 +14,7 @@
 - **MUST:** Member submissions are persisted with `PENDING` status and have no effect on approved records, stock quantities, or posted movement reports before approval.
 - **MUST:** Admin-only review queue supports approve/decline with decision actor/time and retained history.
 - **MUST:** Declined requests can be revised and resubmitted by the submitting Member; preserve prior content and decisions as audit history.
+- **MUST:** Revision submission validates the new payload, is restricted to the request owner and latest declined revision, and atomically appends the revision/audit event and returns the request to pending.
 - **MUST:** Prevent duplicate or invalid transitions, unauthorized decisions, and Member approval attempts through server checks.
 - **MUST:** Pending issues do not reserve stock. Revalidate eligible stock and FEFO allocation when approving; insufficient stock must fail without partial effects.
 - **SHOULD:** Members see their own submissions only; confirm policy before implementation.

@@ -1,6 +1,6 @@
 # Security Requirements
 
-**Status:** Phase 1 security design draft; not implemented or independently verified.
+**Status:** Phase 3 is owner-accepted as functionally complete for current local scope. Some security and authorization hardening checks remain follow-up work; no production security certification is implied. Phase 4 planning does not authorize remote access or deployment.
 
 ## Assets and trust boundaries
 - Sensitive assets: account credentials, session tokens, approved stock/batches, pending submissions, audit/decision history, and report exports.
@@ -35,8 +35,9 @@
 - Keep database IDs/credentials and secrets out of source control, browser bundles, logs, and docs. Use separate least-privilege bindings/secrets per environment.
 - Verify backup/recovery and retention policy before production launch. Do not run remote migrations or production data changes without separate explicit approval, verified schema/target, and recovery preparation.
 
-## Verification requirements
+## Verification requirements and follow-up
 - Test unauthenticated reads/writes, invalid sessions, disabled accounts, Member direct API attempts against admin-only endpoints, request ownership scope, self-approval policy, duplicate/stale decisions, decline/revision/resubmission, and approval/rejection outcomes.
 - Test that pending requests do not change approved catalogue, balances, movements, or reports; approval does exactly once; declined/revised history remains intact.
 - Test insufficient/concurrent issue approval, CSRF boundary, validation, secret/log exposure, and local-only migration behavior.
-- Do not describe the prototype as secure or production-ready until these tests and deployment review actually pass.
+- Owner reports locally testing the core approval, revision/resubmission, permission, inventory, and UX flows as acceptable for this phase. Additional browser, receipt/issue atomicity, cross-origin, disabled-session, integration, and non-functional checks remain follow-up work.
+- Do not describe the prototype as certified secure or production-ready until the security review and deployment review actually pass.

@@ -1,6 +1,6 @@
 # Database Design
 
-**Status:** Logical Phase 1 design. Local scaffold migration is not evidence of the existing/remote schema. Inspect actual DDL, triggers, indexes, foreign keys, and migration history before implementation. Do not migrate or write remote D1 during planning.
+**Status:** Local prototype schema and migration history exist through `0010_local_revision_idempotency.sql`. Phase 3 is accepted as functionally complete for current scope based on owner local testing; this does not reconcile or verify any remote/production schema. Phase 4 local readiness only. No remote database access or mutation is authorized.
 
 ## Known versus unknown
 
@@ -56,7 +56,7 @@ erDiagram
 
 ## Migration and safety plan
 
-1. Obtain the actual existing schema/trigger/index dump and remote binding identity from the owner; inspect without applying changes.
+1. For any future production proposal, obtain the actual existing schema/trigger/index dump and owner-verified target identity; inspect without applying changes.
 2. Compare the remote/provided schema to the local prototype; identify differences and existing account table before designing any auth/approval migration.
 3. Build forward-only migrations for isolated local D1 and a rollback/recovery note. Test schema and approval behavior locally, including existing triggers and fixture data.
-4. Do not run remote migration, seed, or data mutation. Production migration requires separate explicit approval, backup/recovery plan, verified target, reviewed SQL, and stop conditions.
+4. Do not run remote migration, seed, or data mutation. Production migration requires separate explicit approval, backup/recovery plan and restore rehearsal, verified target, reviewed SQL, and stop conditions.

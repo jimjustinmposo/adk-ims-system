@@ -36,6 +36,7 @@ Keep a modular monolith. No queue or microservice is justified for the current s
 
 ## Approval consistency model
 - Member POST creates a pending request, not an approved object or stock movement.
+- A declined request may be resubmitted only by its owner with a validated new payload and the expected latest revision; append the immutable snapshot, transition, and audit event in one D1 batch.
 - Admin decision is bound to a specific request revision and is applied once. Request status, immutable decision/audit record, and approved business effect commit together.
 - A receipt approval creates the batch and associated transaction/movement effects atomically.
 - An issue approval rechecks current eligible stock, allocates FEFO deterministically, and commits deductions/movements atomically. No stock reservation while pending. If availability changed, return a safe conflict and make no partial updates.

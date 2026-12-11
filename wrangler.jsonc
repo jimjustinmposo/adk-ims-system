@@ -21,7 +21,25 @@
 	"observability": {
 		"enabled": true
 	},
-	"upload_source_maps": true
+	"upload_source_maps": true,
+	/*
+	 * ADK IMS production is a separate application environment and D1 database.
+	 * Dedicated ADK IMS production database; its UUID was returned by Cloudflare.
+	 * Never use a database or Worker belonging to another project.
+	 */
+	"env": {
+		"production": {
+			"name": "adk-stock-management-production",
+			"d1_databases": [
+				{
+					"binding": "DB",
+					"database_name": "adk-ims-production",
+					"database_id": "e2210906-2501-4082-80e5-714b2ba43834",
+					"migrations_dir": "migrations"
+				}
+			]
+		}
+	},
 	/**
 	 * Smart Placement
 	 * https://developers.cloudflare.com/workers/configuration/smart-placement/#smart-placement
