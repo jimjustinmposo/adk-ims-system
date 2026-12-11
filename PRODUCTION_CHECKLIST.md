@@ -3,8 +3,8 @@
 **Status: NOT READY / NOT DEPLOYED.** The local development/testing checkpoint is accepted and considered stable. Items below are production-readiness work, not local development blockers. This checklist is a plan, not evidence of production approval.
 
 ## Exact ADK IMS production target
-- [ ] Create the dedicated ADK IMS D1 using `npx wrangler d1 create adk-ims-production`; record the returned UUID.
-- [ ] Replace `REPLACE-WITH-ADK-IMS-PRODUCTION-D1-UUID` only at `wrangler.jsonc` → `env.production.d1_databases[0].database_id`.
+- [x] Create the dedicated ADK IMS D1 using `npx wrangler d1 create adk-ims-production`; UUID returned: `e2210906-2501-4082-80e5-714b2ba43834`.
+- [x] Set `wrangler.jsonc` → `env.production.d1_databases[0].database_id` to the returned ADK IMS UUID; top-level local prototype binding is unchanged.
 - [ ] Verify the ADK IMS account, newly created database identity, schema and migration state before remote migration.
 - [ ] Production Worker script name is `adk-stock-management-production`; verify account/availability before release.
 - [ ] Domain: none configured. Decide separately whether to use `workers.dev` or provide and verify the exact Cloudflare custom domain.
@@ -13,7 +13,7 @@
 - [ ] Owner verifies account, Worker, database, domain, and environment identities.
 - [ ] Record the exact Cloudflare account; production Worker script name (current top-level name `adk-stock-management`, verify effective named-env script name); D1 name and UUID; and chosen `workers.dev` hostname or custom domain.
 - [ ] Local, staging, and production bindings are distinct; the placeholder D1 ID is not used as a target.
-- [ ] Production `env.production` config explicitly binds `DB` to the newly created ADK IMS production D1 name and UUID; no placeholder remains.
+- [x] Production `env.production` config explicitly binds `DB` to the newly created ADK IMS production D1 name and UUID; no placeholder remains.
 - [ ] Intended `workers.dev` exposure vs. custom domain/route is decided and explicitly configured.
 - [ ] Least-privilege secrets and environment configuration are reviewed without committing values.
 - [ ] HTTPS, cookie attributes, CORS/origin policy, logging, and alerting are verified for the target.
@@ -50,7 +50,7 @@
 - [ ] Production promotion explicitly authorized and actually verified.
 
 ## Pre-deployment stop gate (current)
-- [ ] **STOP:** production D1 has not been created; UUID placeholder remains. Do not run remote migrations until database creation, UUID replacement, and target verification.
+- [ ] **STOP:** database exists and UUID is configured, but production schema/migrations have not been applied. Do not run remote migrations until separately approved.
 - [ ] **STOP:** production migration history/schema has not been inspected; local migrations `0001`–`0010` do not prove remote state.
 - [ ] **STOP:** exact domain/route choice and target Cloudflare account have not been confirmed.
 - [ ] **STOP:** no backup/restore rehearsal or complete production security review evidence is established.

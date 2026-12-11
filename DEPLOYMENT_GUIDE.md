@@ -6,11 +6,13 @@ The application has **not** been deployed or production-verified. The top-level 
 
 ## Dedicated ADK IMS production D1 (create only when ready)
 
-The production database name is `adk-ims-production`. This name is reserved in the ADK IMS configuration plan; it is not a claim that the remote database has already been created. The create command below creates a **new ADK IMS D1 resource** and does not use or modify Dogtrack resources:
+The production database name is `adk-ims-production`. It was created in the connected Cloudflare account on **December 11, 2026**. The returned UUID is `e2210906-2501-4082-80e5-714b2ba43834`; read-only lookup confirmed the same name and UUID, with zero tables. It is a new ADK IMS D1 resource and was created independently, not by using or modifying another project's resources.
 
 ```powershell
 npx wrangler d1 create adk-ims-production
 ```
+
+**Already executed with approval.** Cloudflare returned the UUID shown above. Do not rerun this create command; the database exists.
 
 Wrangler will return the new database UUID. Copy that UUID into `wrangler.jsonc` at:
 
@@ -27,7 +29,7 @@ Wrangler will return the new database UUID. Copy that UUID into `wrangler.jsonc`
 }
 ```
 
-**Exact replacement location:** `wrangler.jsonc` → `env.production.d1_databases[0].database_id`. Replace the literal `REPLACE-WITH-ADK-IMS-PRODUCTION-D1-UUID`; do not replace the top-level local prototype ID or copy a UUID from another project. The production script name is `adk-stock-management-production`; it is separate from any other project's Worker. No production domain/route has been configured; that can be decided separately.
+**Production binding is now updated:** `wrangler.jsonc` → `env.production.d1_databases[0].database_id` contains `e2210906-2501-4082-80e5-714b2ba43834`. The top-level local prototype ID remains unchanged. The production script name is `adk-stock-management-production`; it is separate from any other project's Worker. No production domain/route has been configured; that can be decided separately.
 
 ### ADK IMS production migration commands (run only after UUID replacement and explicit approval)
 

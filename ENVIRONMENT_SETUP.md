@@ -19,7 +19,7 @@ No secret values belong in this document, source control, browser bundles, or lo
 5. Never run a command with remote/production effects as a substitute for a local command.
 
 ## Production environment proposal (not yet configured)
-ADK IMS production is configured as a distinct named Wrangler environment. The top-level `DB` binding (`adk-stockroom-local`) remains the local prototype. The production binding is separately named `adk-ims-production` and uses the explicit marker `REPLACE-WITH-ADK-IMS-PRODUCTION-D1-UUID` in `wrangler.jsonc` until the dedicated ADK IMS D1 is created. Replace that marker only with the UUID returned by `npx wrangler d1 create adk-ims-production`.
+ADK IMS production is configured as a distinct named Wrangler environment. The top-level `DB` binding (`adk-stockroom-local`) remains the local prototype. The production binding is separately named `adk-ims-production`, UUID `e2210906-2501-4082-80e5-714b2ba43834` (created December 11, 2026 and confirmed by read-only lookup).
 
 Do not use another project's Worker or D1 ID. The production Worker script name is `adk-stock-management-production`; the custom domain/route remains undecided and is not required to define this environment. Cloudflare named-environment resource bindings must be explicitly declared in the environment. See `DEPLOYMENT_GUIDE.md` for the create and approval-gated remote migration commands.
 Proposed release identity remains: current top-level Worker name `adk-stock-management`; verify intended account and effective production script name (expected named script convention: `adk-stock-management-production`) before use. The custom domain is undecided. See `DEPLOYMENT_GUIDE.md` for the target-specific config sketch and staged release plan.
