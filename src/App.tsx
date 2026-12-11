@@ -71,6 +71,7 @@ function App() {
   const [scanTarget, setScanTarget] = useState<ScanTarget | null>(null)
   const [scanError, setScanError] = useState('')
   const [scanStarting, setScanStarting] = useState(false)
+  const [scanActive, setScanActive] = useState(false)
   const scanVideo = useRef<HTMLVideoElement>(null)
   const scannerControls = useRef<IScannerControls | null>(null)
   const scanGeneration = useRef(0)
@@ -152,11 +153,13 @@ function App() {
     scanGeneration.current += 1
     scannerControls.current?.stop()
     scannerControls.current = null
+    setScanActive(false)
   }, [])
   function closeScanner() {
     scanGeneration.current += 1
     scannerControls.current?.stop()
     scannerControls.current = null
+    setScanActive(false)
     setScanTarget(null)
     setScanError('')
     setScanStarting(false)
@@ -194,21 +197,29 @@ function App() {
           activeControls?.stop()
           scannerControls.current?.stop()
           scannerControls.current = null
+          setScanActive(false)
           setScanError(matches.length ? `More than one item uses code “${scannedCode}”. Use manual selection until the codes are unique.` : `No item matches barcode “${scannedCode}”. Try again or select the item manually.`)
           return
         }
         activeControls?.stop()
         scannerControls.current?.stop()
         scannerControls.current = null
+        setScanActive(false)
         if (scanTarget.type === 'issue') setIssueItems(rows => rows.map((row, index) => index === 0 ? { ...row, productId: String(matches[0].id) } : row))
         else setReceiptItems(rows => rows.map((row, index) => index === scanTarget.lineIndex ? { ...row, productId: String(matches[0].id) } : row))
         setMessage(`Selected ${matches[0].name} (${matches[0].code}).`)
         setScanTarget(null)
       })
       if (generation !== scanGeneration.current) controls.stop()
-      else scannerControls.current = controls
+      else {
+        scannerControls.current = controls
+        setScanActive(true)
+      }
     } catch {
-      if (generation === scanGeneration.current) setScanError('Could not start the camera. Check camera permission or use manual item selection.')
+      if (generation === scanGeneration.current) {
+        setScanActive(false)
+        setScanError('Could not start barcode scanning. Check camera permission or use manual item selection.')
+      }
     } finally {
       if (generation === scanGeneration.current) setScanStarting(false)
     }
@@ -524,7 +535,7 @@ function App() {
     {disposalBatch&&<div className="receipt-review-backdrop" onMouseDown={event=>{if(event.target===event.currentTarget&&!disposalBusy)setDisposalBatch(null)}}><section className="receipt-review-dialog disposal-dialog" role="dialog" aria-modal="true" aria-labelledby="disposal-title"><div className="receipt-review-header"><div><span className="receipt-review-kicker">STOCK DISPOSAL</span><h2 id="disposal-title">Dispose expired stock</h2><p>Records remain in disposal history, the stock ledger, and the audit trail.</p></div><button type="button" className="receipt-review-close" aria-label="Close disposal form" disabled={disposalBusy} onClick={()=>setDisposalBatch(null)}><Icon name="close" size={17}/></button></div><form className="form-grid disposal-form" onSubmit={recordDisposal}><Field label="Item name"><input readOnly value={getProduct(disposalBatch.productId)?.name??'Unknown item'}/></Field><Field label="Batch number"><input readOnly value={disposalBatch.batchId}/></Field><Field label="Expired quantity"><input readOnly value={`${disposalBatch.quantity} ${getProduct(disposalBatch.productId)?.unit??''}`}/></Field><Field label="Quantity to dispose" required><input type="number" min="1" max={disposalBatch.quantity} step="1" required value={disposalForm.quantity} onChange={event=>setDisposalForm({...disposalForm,quantity:event.target.value})}/></Field><Field label="Disposal reason"><input readOnly value="EXPIRED"/></Field><Field label="Disposal date" required><input type="date" required max={today()} value={disposalForm.date} onChange={event=>setDisposalForm({...disposalForm,date:event.target.value})}/></Field><Field label="Disposal notes"><textarea maxLength={2000} rows={3} value={disposalForm.notes} onChange={event=>setDisposalForm({...disposalForm,notes:event.target.value})} placeholder="Optional details"/></Field><div className="form-submit"><button type="button" className="button secondary" disabled={disposalBusy} onClick={()=>setDisposalBatch(null)}>Cancel</button><button className="button primary" disabled={disposalBusy}>{disposalBusy?'Recording…':'Record disposal'}</button></div></form></section></div>}
     {disposalBatch&&<div className="receipt-review-backdrop" onMouseDown={event=>{if(event.target===event.currentTarget&&!disposalBusy)setDisposalBatch(null)}}><section className="receipt-review-dialog disposal-dialog" role="dialog" aria-modal="true" aria-labelledby="disposal-title"><div className="receipt-review-header"><div><span className="receipt-review-kicker">STOCK DISPOSAL</span><h2 id="disposal-title">Dispose expired stock</h2><p>Records remain in disposal history, the stock ledger, and the audit trail.</p></div><button type="button" className="receipt-review-close" aria-label="Close disposal form" disabled={disposalBusy} onClick={()=>setDisposalBatch(null)}><Icon name="close" size={17}/></button></div><form className="form-grid disposal-form" onSubmit={recordDisposal}><Field label="Item name"><input readOnly value={getProduct(disposalBatch.productId)?.name??'Unknown item'}/></Field><Field label="Batch number"><input readOnly value={disposalBatch.batchId}/></Field><Field label="Expired quantity"><input readOnly value={`${disposalBatch.quantity} ${getProduct(disposalBatch.productId)?.unit??''}`}/></Field><Field label="Quantity to dispose" required><input type="number" min="1" max={disposalBatch.quantity} step="1" required value={disposalForm.quantity} onChange={event=>setDisposalForm({...disposalForm,quantity:event.target.value})}/></Field><Field label="Disposal reason" required><select required value={disposalForm.reason} onChange={event=>setDisposalForm({...disposalForm,reason:event.target.value})}><option>Expired</option><option>Damaged</option><option>Contaminated</option><option>Returned to Supplier</option><option>Other</option></select></Field><Field label="Disposal date" required><input type="date" required max={today()} value={disposalForm.date} onChange={event=>setDisposalForm({...disposalForm,date:event.target.value})}/></Field><Field label="Disposal notes"><textarea maxLength={2000} rows={3} value={disposalForm.notes} onChange={event=>setDisposalForm({...disposalForm,notes:event.target.value})}/></Field><div className="form-submit"><button type="button" className="button secondary" disabled={disposalBusy} onClick={()=>setDisposalBatch(null)}>Cancel</button><button className="button primary" disabled={disposalBusy}>{disposalBusy?'Recording…':'Record disposal'}</button></div></form></section></div>}
     {receiptReview && <div className="receipt-review-backdrop" onMouseDown={event=>{if(event.target===event.currentTarget)setReceiptReview(null)}}><section className="receipt-review-dialog" role="dialog" aria-modal="true" aria-labelledby="receipt-review-title"><div className="receipt-review-header"><div><span className="receipt-review-kicker">RECEIPT CONFIRMATION</span><h2 id="receipt-review-title">{account.role==='ADMIN'?'Receipt saved':'Receipt request submitted'}</h2><p>{account.role==='ADMIN'?'Review the details recorded in the stockroom.':'Review the receipt details sent for Admin approval.'}</p></div><button type="button" className="receipt-review-close" aria-label="Close receipt review" onClick={()=>setReceiptReview(null)}><Icon name="close" size={17}/></button></div><div className="receipt-review-details"><div><span>Supplier</span><b>{receiptReview.supplier||'—'}</b></div><div><span>Received from</span><b>{receiptReview.receivedFrom||'—'}</b></div><div><span>Supplier batch number</span><b>{receiptReview.supplierBatch||'—'}</b></div><div><span>Receiving reference</span><b>{receiptReview.receivingReference||'—'}</b></div></div><div className="receipt-review-table-wrap"><table className="receipt-review-table"><thead><tr><th>Item</th><th>Barcode</th><th>Amount</th><th>Expiration</th></tr></thead><tbody>{receiptReview.lines.map((line,index)=><tr key={index}><td>{line.name}</td><td>{line.code||'—'}</td><td>{line.quantity}{line.unit&&' '+line.unit}</td><td>{line.expiry}</td></tr>)}{receiptReview.batches.length>0&&<tr className="receipt-review-batches"><td colSpan={4}><b>Stockroom batches:</b> {receiptReview.batches.join(', ')}</td></tr>}</tbody></table></div><div className="receipt-review-actions"><button type="button" className="button primary" onClick={()=>setReceiptReview(null)}>Done</button></div></section></div>}
-    {scanTarget && <div className="scanner-backdrop" onMouseDown={event=>{if(event.target===event.currentTarget)closeScanner()}}><section className="scanner-dialog" role="dialog" aria-modal="true" aria-labelledby="scanner-title" aria-describedby="scanner-help"><div className="scanner-header"><div><h2 id="scanner-title">Scan item barcode</h2><p id="scanner-help">Center the product barcode in the camera view. Keep it steady and close enough for the lines and digits to look sharp.</p></div><button type="button" className="scanner-close" aria-label="Close scanner" onClick={closeScanner}><Icon name="close" size={17}/></button></div><video ref={scanVideo} className="scanner-video" muted playsInline aria-label="Live barcode camera preview"/><p className="scanner-feedback" role="status">{scanError || (scanStarting?'Requesting camera access…':scannerControls.current?'Camera is on. Center the barcode and hold steady.':'Camera is off. Start the camera to scan.')}</p><div className="scanner-actions"><button type="button" className="button secondary" onClick={closeScanner}>Cancel</button><button type="button" className="button primary" disabled={scanStarting || Boolean(scannerControls.current)} onClick={()=>void startScanner()}>{scanStarting?'Starting camera…':scannerControls.current?'Scanning…':'Start camera'}</button></div></section></div>}
+    {scanTarget && <div className="scanner-backdrop" onMouseDown={event=>{if(event.target===event.currentTarget)closeScanner()}}><section className="scanner-dialog" role="dialog" aria-modal="true" aria-labelledby="scanner-title" aria-describedby="scanner-help"><div className="scanner-header"><div><h2 id="scanner-title">Scan item barcode</h2><p id="scanner-help">Center the product barcode in the camera view. Keep it steady and close enough for the lines and digits to look sharp.</p></div><button type="button" className="scanner-close" aria-label="Close scanner" onClick={closeScanner}><Icon name="close" size={17}/></button></div><video ref={scanVideo} className="scanner-video" muted playsInline aria-label="Live barcode camera preview"/><p className="scanner-feedback" role="status">{scanError || (scanStarting?'Starting barcode scanner…':scanActive?'Scanner is on. Center the barcode and hold steady.':'Scanner is off. Tap Start scanning below.')}</p><div className="scanner-actions"><button type="button" className="button secondary" onClick={closeScanner}>Cancel</button><button type="button" className="button primary" disabled={scanStarting || scanActive} onClick={()=>void startScanner()}>{scanStarting?'Starting…':scanActive?'Scanning…':'Start scanning'}</button></div></section></div>}
     {message && <AlertModal message={message} tone={messageTone} onClose={closeMessage}/>}
     {confirmation && !message && <AlertModal title={confirmation.title} message={confirmation.message} tone="warning" confirmLabel={confirmation.confirmLabel} cancelLabel="Cancel" onClose={()=>setConfirmation(null)} onConfirm={confirmation.onConfirm}/>}
   </div>
