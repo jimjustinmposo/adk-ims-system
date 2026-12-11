@@ -244,7 +244,7 @@ function App() {
           scannerControls.current?.stop()
           scannerControls.current = null
           setScanActive(false)
-          setScanError(matches.length ? `More than one item uses code â€œ${scannedCode}â€. Use manual selection until the codes are unique.` : `No item matches barcode â€œ${scannedCode}â€. Try again or select the item manually.`)
+          setScanError(matches.length ? `More than one item uses code ${scannedCode}. Use manual selection until the codes are unique.` : `No item matches barcode ${scannedCode}. Try again or select the item manually.`)
           return
         }
         activeControls?.stop()
