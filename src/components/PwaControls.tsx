@@ -14,7 +14,7 @@ export function PwaControls() {
     Boolean((navigator as Navigator & { standalone?: boolean }).standalone),
   )
   const [showHelp, setShowHelp] = useState(false)
-  const { needRefresh, updateServiceWorker } = useRegisterSW({
+  useRegisterSW({
     onRegisteredSW(_swUrl, registration) {
       if (registration) setReady(true)
     },
@@ -59,10 +59,6 @@ export function PwaControls() {
     {showHelp && !installed && <aside className="pwa-help" role="status">
       <span>To install, open Chrome's menu and choose <b>Install app</b> or <b>Add to Home screen</b>.</span>
       <button type="button" aria-label="Dismiss installation instructions" onClick={() => setShowHelp(false)}>×</button>
-    </aside>}
-    {needRefresh && <aside className="pwa-update" role="status">
-      <span>A new Stockroom version is ready.</span>
-      <button type="button" className="button primary" onClick={() => void updateServiceWorker(true)}>Refresh</button>
     </aside>}
   </>
 }
