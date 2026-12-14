@@ -205,11 +205,13 @@ app.patch('/items/:id',async c=>{
   if(!Number.isSafeInteger(id)||id<1)return fail(c,400,'VALIDATION_ERROR','Invalid item ID.')
   const body=await getBody(c)
   if(!body)return fail(c,400,'INVALID_JSON','Request body must be valid JSON.')
-  const name=text(body.name),unit=text(body.unit),brand=text(body.brand),storeLocation=text(body.storeLocation),minimum=body.minimum
-  if(!name||name.length>160||!unit||unit.length>80||brand.length>160||storeLocation.length>160||typeof minimum!=='number'||!Number.isSafeInteger(minimum)||minimum<0)return fail(c,400,'VALIDATION_ERROR','Enter a name (160 characters max), unit (80 characters max), brand/location (160 characters max), and nonnegative whole-number minimum stock.')
-  const result=await c.env.DB.prepare('UPDATE products SET item_name=?,unit=?,brand=?,minimum_stock=?,store_location=? WHERE id=? AND active=1').bind(name,unit,brand||null,minimum,storeLocation||null,id).run()
+  const code=text(body.code),name=text(body.name),unit=text(body.unit),brand=text(body.brand),storeLocation=text(body.storeLocation),minimum=body.minimum
+  if(!code||code.length>80||!name||name.length>160||!unit||unit.length>80||brand.length>160||storeLocation.length>160||typeof minimum!=='number'||!Number.isSafeInteger(minimum)||minimum<0)return fail(c,400,'VALIDATION_ERROR','Enter an item code (80 characters max), name (160 characters max), unit (80 characters max), brand/location (160 characters max), and nonnegative whole-number minimum stock.')
+  const duplicate=await c.env.DB.prepare('SELECT id FROM products WHERE item_code=? COLLATE NOCASE AND id<>? LIMIT 1').bind(code,id).first<{id:number}>()
+  if(duplicate)return fail(c,409,'DUPLICATE_ITEM_CODE','That item code is already in use.')
+  const result=await c.env.DB.prepare('UPDATE products SET item_code=?,item_name=?,unit=?,brand=?,minimum_stock=?,store_location=? WHERE id=? AND active=1').bind(code,name,unit,brand||null,minimum,storeLocation||null,id).run()
   if(!result.meta.changes)return fail(c,404,'ITEM_NOT_FOUND','The active item does not exist.')
-  return c.json({id,name,unit,brand,minimum,storeLocation})
+  return c.json({id,code,name,unit,brand,minimum,storeLocation})
 })
 app.get('/items/code-check',async c=>{
   const code=text(c.req.query('code'))
