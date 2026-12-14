@@ -86,6 +86,7 @@ app.use('*',async(c,next)=>{
   const adminOnlyGetPaths=['/api/auth/members','/api/audit-events','/api/disposals']
   if(c.req.method==='GET'&&adminOnlyGetPaths.includes(c.req.path)&&account.role!=='ADMIN')return fail(c,403,'ADMIN_REQUIRED','Only an Admin can access this resource.')
   if(c.req.method==='POST'&&['/items','/receipts','/issues','/auth/members'].includes(c.req.path.replace('/api',''))&&account.role!=='ADMIN')return fail(c,403,'ADMIN_REQUIRED','Only an Admin can make this change.')
+  if(c.req.method==='PATCH'&&c.req.path.startsWith('/api/items/')&&account.role!=='ADMIN')return fail(c,403,'ADMIN_REQUIRED','Only an Admin can archive items.')
   if(c.req.method==='POST'&&c.req.path==='/api/requests'&&account.role!=='MEMBER')return fail(c,403,'MEMBER_REQUIRED','Only a Member can submit approval requests.')
   if(c.req.method==='POST'&&c.req.path.startsWith('/api/requests/')&&c.req.path.endsWith('/revisions')&&account.role!=='MEMBER')return fail(c,403,'MEMBER_REQUIRED','Only a Member can revise a request.')
   if(c.req.method==='POST'&&c.req.path.startsWith('/api/requests/')&&!c.req.path.endsWith('/revisions')&&account.role!=='ADMIN')return fail(c,403,'ADMIN_REQUIRED','Only an Admin can review requests.')
@@ -187,6 +188,15 @@ app.get('/inventory',async c=>{
       c.env.DB.prepare('SELECT id,name,contact_person,contact_number,active FROM suppliers ORDER BY name').all<{id:number;name:string;contact_person:string|null;contact_number:string|null;active:number}>()])
   return c.json({products:products.results.map(p=>({id:p.id,code:p.item_code,name:p.item_name,unit:p.unit,brand:p.brand??'—',minimum:p.minimum_stock,storeLocation:p.store_location??'',openingBalance:p.opening_balance,quantity:p.quantity})),batches:batches.results.map(b=>({id:b.id,productId:b.product_id,batchId:b.stockroom_batch_id,supplierBatch:b.supplier_batch_number??'—',expiry:b.expiry_date??'',quantity:b.quantity_on_hand})),movements:movements.results.map(m=>({id:m.id,date:m.movement_date,productId:m.product_id,batchId:m.stockroom_batch_id,type:m.movement_type==='OPENING'?'OPENING':m.movement_type==='RECEIVED'?'RECEIVED':m.movement_type==='DISPOSAL'?'DISPOSAL':'ISSUED',quantity:m.quantity,party:m.counterparty,reference:m.reference_number??'',recordedBy:m.recorded_by,remarks:m.remarks??'',balance:m.item_balance})),suppliers:suppliers.results.map(s=>({id:s.id,name:s.name,contactPerson:s.contact_person??'—',contactNumber:s.contact_number??'—',active:s.active===1}))})
   }catch(e){console.error(JSON.stringify({event:'inventory_read_failed',error:e instanceof Error?e.message:'unknown'}));return fail(c,500,'INVENTORY_READ_FAILED','Could not load local inventory. Confirm the local database is initialized.')}
+})
+app.patch('/items/:id/archive',async c=>{
+  const id=Number(c.req.param('id'))
+  if(!Number.isSafeInteger(id)||id<1)return fail(c,400,'VALIDATION_ERROR','Invalid item ID.')
+  const item=await c.env.DB.prepare('SELECT id,item_name,active FROM products WHERE id=?').bind(id).first<{id:number;item_name:string;active:number}>()
+  if(!item)return fail(c,404,'ITEM_NOT_FOUND','The item does not exist.')
+  if(item.active!==1)return fail(c,409,'ITEM_ALREADY_ARCHIVED','This item is already archived.')
+  await c.env.DB.prepare('UPDATE products SET active=0 WHERE id=? AND active=1').bind(id).run()
+  return c.json({id,active:false})
 })
 app.get('/items/code-check',async c=>{
   const code=text(c.req.query('code'))
