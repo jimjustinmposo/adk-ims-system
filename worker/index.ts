@@ -309,7 +309,7 @@ app.post('/requests/:id/decision',async c=>{
   if(!row)return fail(c,409,'REQUEST_NOT_PENDING','This request was already reviewed or does not exist.')
   if(row.requester_id===account.id)return fail(c,403,'SELF_REVIEW_DENIED','You cannot review your own request.')
   let p=JSON.parse(row.payload_json) as Record<string,unknown>;const key=`approval:${id}:${row.current_revision}`,stamp=new Date().toISOString()
-  if(row.request_type==='ITEM'){
+  if(row.request_type==='ITEM'&&decision==='APPROVE'){
     const code=text(p.code),name=text(p.name),unit=text(p.unit),brand=text(p.brand),location=text(p.storeLocation),minimum=p.minimum,opening=p.openingBalance??0
     if(!code||code.length>80||!name||name.length>160||!unit||unit.length>80||brand.length>160||location.length>160||typeof minimum!=='number'||!Number.isSafeInteger(minimum)||minimum<0||typeof opening!=='number'||!Number.isSafeInteger(opening)||opening<0)return fail(c,409,'INVALID_ITEM_REQUEST','This item request has invalid details and cannot be approved.')
     p={...p,code,name,unit,brand,storeLocation:location,minimum,openingBalance:opening}
