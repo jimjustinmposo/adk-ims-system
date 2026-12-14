@@ -95,28 +95,17 @@ function App() {
   const [revisionBusy,setRevisionBusy]=useState(false)
   const requestSnapshot = useRef<{accountId:number;requests:typeof requests}|null>(null)
   const notificationAudio = useRef<AudioContext|null>(null)
-  const scanAudio = useRef<AudioContext|null>(null)
+  const scanAudio = useRef<HTMLAudioElement|null>(null)
   const [receiptReview, setReceiptReview] = useState<{supplier:string;receivedFrom:string;supplierBatch:string;receivingReference:string;batches:string[];lines:{name:string;code:string;unit:string;quantity:number;expiry:string}[]}|null>(null)
 
   function playScanSound() {
     try {
-      const AudioContextClass = window.AudioContext
-      if (!AudioContextClass) return
-      const audio = scanAudio.current ?? new AudioContextClass()
+      const audio = scanAudio.current ?? new Audio('/sound/barcodesound.mp3')
       scanAudio.current = audio
-      if (audio.state === 'suspended') void audio.resume()
-      const oscillator = audio.createOscillator()
-      const gain = audio.createGain()
-      oscillator.connect(gain)
-      gain.connect(audio.destination)
-      oscillator.type = 'square'
-      oscillator.frequency.setValueAtTime(1050, audio.currentTime)
-      oscillator.frequency.exponentialRampToValueAtTime(1650, audio.currentTime + 0.07)
-      gain.gain.setValueAtTime(0.0001, audio.currentTime)
-      gain.gain.exponentialRampToValueAtTime(0.08, audio.currentTime + 0.008)
-      gain.gain.exponentialRampToValueAtTime(0.0001, audio.currentTime + 0.11)
-      oscillator.start(audio.currentTime)
-      oscillator.stop(audio.currentTime + 0.12)
+      audio.currentTime = 0
+      void audio.play().catch(() => {
+        // Audio is optional; scanning must still succeed if the browser blocks sound.
+      })
     } catch {
       // Audio is optional; scanning must still succeed if the browser blocks it.
     }
@@ -124,11 +113,15 @@ function App() {
 
   function prepareScanSound() {
     try {
-      const AudioContextClass = window.AudioContext
-      if (!AudioContextClass) return
-      const audio = scanAudio.current ?? new AudioContextClass()
+      const audio = scanAudio.current ?? new Audio('/sound/barcodesound.mp3')
       scanAudio.current = audio
-      if (audio.state === 'suspended') void audio.resume()
+      audio.preload = 'auto'
+      void audio.play().then(() => {
+        audio.pause()
+        audio.currentTime = 0
+      }).catch(() => {
+        // The actual scan will retry playback after the camera returns a barcode.
+      })
     } catch {
       // Audio is optional; scanning must still work if the browser blocks sound.
     }
