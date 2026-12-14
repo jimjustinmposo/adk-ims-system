@@ -198,6 +198,19 @@ app.patch('/items/:id/archive',async c=>{
   await c.env.DB.prepare('UPDATE products SET active=0 WHERE id=? AND active=1').bind(id).run()
   return c.json({id,active:false})
 })
+app.patch('/items/:id',async c=>{
+  const account=c.get('account')
+  if(account.role!=='ADMIN')return fail(c,403,'ADMIN_REQUIRED','Only an Admin can edit items.')
+  const id=Number(c.req.param('id'))
+  if(!Number.isSafeInteger(id)||id<1)return fail(c,400,'VALIDATION_ERROR','Invalid item ID.')
+  const body=await getBody(c)
+  if(!body)return fail(c,400,'INVALID_JSON','Request body must be valid JSON.')
+  const name=text(body.name),unit=text(body.unit),brand=text(body.brand),storeLocation=text(body.storeLocation),minimum=body.minimum
+  if(!name||name.length>160||!unit||unit.length>80||brand.length>160||storeLocation.length>160||typeof minimum!=='number'||!Number.isSafeInteger(minimum)||minimum<0)return fail(c,400,'VALIDATION_ERROR','Enter a name (160 characters max), unit (80 characters max), brand/location (160 characters max), and nonnegative whole-number minimum stock.')
+  const result=await c.env.DB.prepare('UPDATE products SET item_name=?,unit=?,brand=?,minimum_stock=?,store_location=? WHERE id=? AND active=1').bind(name,unit,brand||null,minimum,storeLocation||null,id).run()
+  if(!result.meta.changes)return fail(c,404,'ITEM_NOT_FOUND','The active item does not exist.')
+  return c.json({id,name,unit,brand,minimum,storeLocation})
+})
 app.get('/items/code-check',async c=>{
   const code=text(c.req.query('code'))
   if(!code||code.length>80)return fail(c,400,'VALIDATION_ERROR','Provide an item ID no longer than 80 characters.')
