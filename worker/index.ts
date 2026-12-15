@@ -189,6 +189,19 @@ app.get('/inventory',async c=>{
   return c.json({products:products.results.map(p=>({id:p.id,code:p.item_code,name:p.item_name,unit:p.unit,brand:p.brand??'—',minimum:p.minimum_stock,storeLocation:p.store_location??'',openingBalance:p.opening_balance,quantity:p.quantity})),batches:batches.results.map(b=>({id:b.id,productId:b.product_id,batchId:b.stockroom_batch_id,supplierBatch:b.supplier_batch_number??'—',expiry:b.expiry_date??'',quantity:b.quantity_on_hand})),movements:movements.results.map(m=>({id:m.id,date:m.movement_date,productId:m.product_id,batchId:m.stockroom_batch_id,type:m.movement_type==='OPENING'?'OPENING':m.movement_type==='RECEIVED'?'RECEIVED':m.movement_type==='DISPOSAL'?'DISPOSAL':'ISSUED',quantity:m.quantity,party:m.counterparty,reference:m.reference_number??'',recordedBy:m.recorded_by,remarks:m.remarks??'',balance:m.item_balance})),suppliers:suppliers.results.map(s=>({id:s.id,name:s.name,contactPerson:s.contact_person??'—',contactNumber:s.contact_number??'—',active:s.active===1}))})
   }catch(e){console.error(JSON.stringify({event:'inventory_read_failed',error:e instanceof Error?e.message:'unknown'}));return fail(c,500,'INVENTORY_READ_FAILED','Could not load local inventory. Confirm the local database is initialized.')}
 })
+app.get('/reports/stock-issued',async c=>{
+  const month=text(c.req.query('month'))
+  const location=c.req.query('location')
+  if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(month))return fail(c,400,'VALIDATION_ERROR','Month must use YYYY-MM format.')
+  if(location===undefined||location.length>160)return fail(c,400,'VALIDATION_ERROR','Provide a location up to 160 characters; use an empty value for Unassigned.')
+  const start=`${month}-01`
+  const endRow=await c.env.DB.prepare("SELECT date(?, '+1 month') AS end_date").bind(start).first<{end_date:string}>()
+  if(!endRow?.end_date)return fail(c,400,'VALIDATION_ERROR','Month is invalid.')
+  try{
+    const rows=await c.env.DB.prepare(`SELECT p.id,p.item_code,p.item_name,p.unit,p.brand,p.store_location,COALESCE(SUM(CASE WHEN m.movement_type='ISSUED' THEN m.quantity WHEN m.movement_type='REVERSAL_IN' THEN m.quantity WHEN m.movement_type='REVERSAL_OUT' THEN -m.quantity ELSE 0 END),0) AS quantity_issued FROM products p LEFT JOIN stock_movements m ON m.product_id=p.id AND date(m.movement_date)>=date(?) AND date(m.movement_date)<date(?) AND m.movement_type IN ('ISSUED','REVERSAL_IN','REVERSAL_OUT') WHERE p.active=1 AND ((?='' AND (p.store_location IS NULL OR trim(p.store_location)='')) OR p.store_location=?) GROUP BY p.id HAVING quantity_issued>0 ORDER BY p.item_name,p.id`).bind(start,endRow.end_date,location,location).all<{id:number;item_code:string;item_name:string;unit:string;brand:string|null;store_location:string|null;quantity_issued:number}>()
+    return c.json({month,location:location||null,items:rows.results.map(row=>({id:row.id,itemCode:row.item_code,itemName:row.item_name,unit:row.unit,brand:row.brand??'',location:row.store_location??'',quantityIssued:row.quantity_issued}))})
+  }catch(error){console.error(JSON.stringify({event:'stock_issued_report_failed',error:error instanceof Error?error.name:'unknown'}));return fail(c,500,'REPORT_FAILED','Could not generate the Stock Issued report.')}
+})
 app.patch('/items/:id/archive',async c=>{
   const id=Number(c.req.param('id'))
   if(!Number.isSafeInteger(id)||id<1)return fail(c,400,'VALIDATION_ERROR','Invalid item ID.')

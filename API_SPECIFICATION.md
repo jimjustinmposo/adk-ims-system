@@ -25,6 +25,7 @@ Account bootstrap, credential setup/reset contract, session implementation/stora
 |---|---|---|---|
 | GET | `/api/items` | Search/list approved items | Authenticated |
 | GET | `/api/items/{id}` | Approved item details | Authenticated |
+| GET | `/api/reports/stock-issued?month=YYYY-MM&location=<value>` | Monthly net issued quantities grouped by item and exact location; empty location selects unassigned items | Authenticated |
 | GET | `/api/suppliers` | Approved suppliers | Authenticated |
 | GET | `/api/inventory/balances` | Approved item/batch balances | Authenticated |
 | GET | `/api/reports/movements` | Approved ledger with filters/pagination | Authenticated |
@@ -75,3 +76,9 @@ Review body includes optional decision note (whether required is unresolved) and
 - `401 AUTHENTICATION_REQUIRED`, `403 FORBIDDEN`, `400 VALIDATION_ERROR`, `404 NOT_FOUND`, `409 DUPLICATE_REQUEST`/`INVALID_REQUEST_STATE`/`INSUFFICIENT_STOCK`, `500 INTERNAL_ERROR`.
 - Member sees only their own request history by default (owner confirmation needed). Admin list/review requires Admin role on every request. Hiding routes in UI is not authorization.
 - No endpoint accepts trusted `role`, `actorId`, or `recordedBy` from client. Export routes use the same authentication and approved-data scope as their corresponding reports.
+
+### Stock Issued location report (implemented)
+- `GET /api/reports/stock-issued?month=YYYY-MM&location=<value>` is session-authenticated by the common Worker middleware. `month` must be a valid `YYYY-MM`; `location` is required and may be empty for unassigned items (maximum 160 characters).
+- Returns `{month, location, items:[{id,itemCode,itemName,unit,brand,location,quantityIssued}]}`. It groups on the server from all matching ledger movements, not the inventory feed's recent-500 subset. Net issued quantity is `ISSUED + REVERSAL_IN - REVERSAL_OUT`; rows with non-positive totals are omitted. Only active items are returned.
+- The month boundary is `[month-01, first day of next month)` using the ledger's `movement_date`; caller's location is an exact match, with `NULL`/blank combined as unassigned. The endpoint does not accept caller-supplied actor or role.
+- The UI's Physical Count report uses the current authenticated inventory response, selecting all active items assigned to the chosen location including zero-balance items, and leaves physical-count/check fields blank for printing. PDF is delivered via browser print dialog (“Save as PDF”).
