@@ -124,12 +124,5 @@
 .more{width:36px;height:36px;border-radius:8px}.more:hover,.drawer-close:hover,.scanner-close:hover,.receipt-review-close:hover{background:#eff6ff}
 .fefo-tag .app-icon,.form-note>.app-icon{width:17px;height:17px}
 
-/* Optional expiry control: visually align the opt-out with receipt inputs. */
-.receipt-form .expiry-option-field{display:flex;flex-direction:column;align-items:flex-start;gap:8px;min-width:0}
-.receipt-form .expiry-option-field>span{margin:0}
-.receipt-form .expiry-option-field>label{display:inline-flex;min-height:36px;align-items:center;gap:9px;padding:0 11px;border:1px solid #dbe3ef;border-radius:9px;background:#f8faff;color:#34445f;font-size:12px;font-weight:600;cursor:pointer;transition:border-color .15s,background .15s,box-shadow .15s}
-.receipt-form .expiry-option-field>label:hover{border-color:#b8cdf8;background:#f1f6ff}
-.receipt-form .expiry-option-field>label:has(input:checked){border-color:#93b4f4;background:#eff6ff;color:#1d4ed8}
-.receipt-form .expiry-option-field>label input{width:16px;height:16px;min-height:16px;margin:0;accent-color:#2563eb;cursor:pointer}
-.receipt-form .expiry-option-field>label input:focus-visible{outline:3px solid #2563eb70;outline-offset:2px}
-.receipt-form .expiry-option-field>input[type=date]:disabled{background:#f1f5f9;color:#94a3b8;cursor:not-allowed}
+
+.receipt-form .optional-expiry-note{display:block;margin-top:6px;color:#64748b;font-size:11px;line-height:1.4}
