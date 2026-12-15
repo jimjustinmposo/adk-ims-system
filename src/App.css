@@ -126,3 +126,11 @@
 
 
 .receipt-form .optional-expiry-note{display:block;margin-top:6px;color:#64748b;font-size:11px;line-height:1.4}
+
+/* Keep receipt item controls on a consistent grid: item/scan first, quantity/expiry beneath. */
+.receipt-line{grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}
+.receipt-line>.receipt-line-title,.receipt-line>.scan-item-field{grid-column:1/-1}
+.receipt-line>.field{width:100%;min-width:0;align-self:start;text-align:left}
+.receipt-line>.field>span{text-align:left}
+.receipt-line>.field>input{box-sizing:border-box;width:100%;min-width:0}
+@media(max-width:700px){.receipt-line{grid-template-columns:minmax(0,1fr)}.receipt-line>.receipt-line-title,.receipt-line>.scan-item-field{grid-column:auto}}
