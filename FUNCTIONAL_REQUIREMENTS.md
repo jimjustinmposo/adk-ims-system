@@ -10,11 +10,11 @@
 - **MUST:** Enforce authorization on every API path, including list, detail, export, request submit, decision, and account operations.
 
 ## Role-based request and approval workflow
-- **MUST:** Members can view approved inventory and submit requests for item, supplier, receipt, and issue records.
+- **MUST:** Members can view approved inventory; submit requests for item, receipt, and issue records; and add suppliers directly to the approved supplier directory.
 - **MUST:** Member submissions are persisted with `PENDING` status and have no effect on approved records, stock quantities, or posted movement reports before approval.
 - **MUST:** Admin-only review queue supports approve/decline with decision actor/time and retained history.
-- **MUST:** Declined requests can be revised and resubmitted by the submitting Member; preserve prior content and decisions as audit history.
-- **MUST:** Revision submission validates the new payload, is restricted to the request owner and latest declined revision, and atomically appends the revision/audit event and returns the request to pending.
+- **MUST:** Declined requests remain read-only in Member request history; show the Admin's rejection note and preserve the request and decision history.
+- **MUST:** Admins may include a rejection note of up to 2,000 characters when declining a request. Members cannot revise or resubmit declined requests.
 - **MUST:** Prevent duplicate or invalid transitions, unauthorized decisions, and Member approval attempts through server checks.
 - **MUST:** Pending issues do not reserve stock. Revalidate eligible stock and FEFO allocation when approving; insufficient stock must fail without partial effects.
 - **SHOULD:** Members see their own submissions only; confirm policy before implementation.
@@ -23,7 +23,7 @@
 ## Items and suppliers
 - **MUST:** Approved catalogue supports unique item code, name, unit, optional brand, optional reorder threshold, and active/archive state.
 - **MUST:** Approved suppliers have unique normalized names, optional contact person and contact number, and active/archive status.
-- **MUST:** Member create/revision requests for items and suppliers require Admin approval. Supplier requests may include an optional contact person and contact number.
+- **MUST:** Member create/revision requests for items require Admin approval. Members and Admins may create suppliers directly; supplier names must remain unique and contact person/number are optional.
 - **MUST:** Members cannot directly edit or delete approved item/supplier records.
 - **MUST:** Admin may manage records; whether Admin additions are immediate or also require approval remains to be confirmed.
 

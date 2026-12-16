@@ -17,11 +17,11 @@
 ## Key workflows
 - Member request: choose item/supplier/receipt/issue → enter and validate details → submit → show pending status and request reference. No approved balance changes on submission.
 - Admin review: inspect request and revision history → approve or decline with decision note per policy → show committed effect or decline reason. Issue approval rechecks current eligible stock and FEFO; conflicts explain that no stock was changed.
-- Declined request: Member opens own declined request → edits and resubmits a new revision → prior version and decision remain visible in history.
+- Declined request: Member sees the declined status and the Admin's rejection note in read-only request history; no edit or resubmit action is available.
 - Access Control: Admin creates or manages Member account; never expose account management to Members.
 - Reports: show approved/committed data only, with filters, pagination/sort, and authorized spreadsheet export.
 - Reports: filters → results table → pagination/sort → Excel export. Item list also provides Excel export.
-- Reports display dates DD-MM-YYYY in Asia/Dubai timezone.
+- All dates displayed in the web app use `MMM.DD.YYYY` (for example, `Apr.30.2027`). Date-only values retain ISO `YYYY-MM-DD` internally/API-side; native browser date-picker rendering follows the browser/OS locale.
 
 ## States and accessibility
 - Provide loading indicators, meaningful empty-state next actions, inline validation, retry on recoverable errors, and confirmation before posting.

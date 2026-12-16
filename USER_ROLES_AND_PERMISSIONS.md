@@ -16,27 +16,27 @@
 | Export approved item and stock reports | Yes | Yes |
 | Create, disable, or reset Member accounts; grant Admin | Yes | No |
 | Add item or supplier directly | Yes | Submit pending request only (supplier requests may include optional contact person and number) |
-| Edit approved item or supplier | Yes, audited | Submit a revision request only |
+| Edit approved item or supplier | Yes, audited | No; submit new records for Admin approval |
 | Submit stock receipt or issue | Yes (direct Admin workflow) | Pending request only |
 | Approve or decline requests | Yes, excluding own submissions by default | No |
-| Revise and resubmit a declined request | Not applicable | Yes |
+| View declined request and rejection note | Not applicable | Yes; read-only |
 | Edit/delete approved stock movements or history | No direct edits/deletes; use audited correction/reversal workflow | No |
 | Delete approved items, suppliers, batches, movements, or requests | No hard delete in ordinary UI; archive/disable or audited correction per policy | No |
 
 ## Approval workflow
 
-1. Member submits an item, supplier, receipt, issue, or supported master-data revision. Server validates the input and stores an immutable request snapshot with status `PENDING`; it does not create/alter approved master data or stock balances.
+1. Member submits an item, receipt, or issue request. Server validates the input and stores an immutable request snapshot with status `PENDING`; it does not create/alter approved master data or stock balances. Members may add suppliers directly through the approved supplier directory workflow.
 2. An Admin reviews the request and may approve or decline it with an optional/required decision note (final policy to confirm). The requester cannot approve their own submission by default.
-3. Approval and its data effect must commit atomically. Item/supplier approvals create or update approved master records. Receipt approval creates the batch, transaction, movements, and balance effects. Issue approval rechecks stock and FEFO eligibility at approval time; an issue request does not reserve or deduct stock while pending. If stock is no longer sufficient, approval fails safely and the Admin must decline or request a revised submission.
-4. A decline leaves approved data unchanged and retains the request and decision history. The Member may revise the declined request and resubmit it; the new revision is auditable and returns to `PENDING`.
-5. Decisions and revisions are append-only audit events. Previously approved effects are corrected through a separate reversal/correction flow, not by editing request history.
+3. Approval and its data effect must commit atomically. Item approvals create approved master records. Receipt approval creates the batch, transaction, movements, and balance effects. Issue approval rechecks stock and FEFO eligibility at approval time; an issue request does not reserve or deduct stock while pending. If stock is no longer sufficient, approval fails safely and the Admin declines with an explanatory note.
+ 4. A decline leaves approved data unchanged and retains the request and decision history. The Member sees the Admin's rejection note and cannot edit or resubmit the declined request.
+ 5. Decisions are append-only audit events. Previously approved effects are corrected through a separate reversal/correction flow, not by editing request history.
 
 ## Server-side authorization
 
 - Resolve identity, account status, and role from a validated server-managed session on every protected endpoint. Ignore client-provided role, actor ID, and `recordedBy` for authorization and audit attribution.
 - Members may read only approved inventory and submit requests. They may view their own request history and current review status; whether Members can see other Members' requests remains a policy question (default: no).
 - Only Admin may list all pending requests, make decisions, and manage accounts. Enforce this on the API as well as in navigation/UI.
-- Validate status transitions server-side; reject duplicate decisions, unauthorized own-approval, stale/invalid revisions, disabled accounts, and unauthorized routes.
+- Validate status transitions server-side; reject duplicate decisions, unauthorized own-approval, disabled accounts, and unauthorized routes. Declined requests cannot be revised or resubmitted.
 - Preserve actor ID and display-name snapshot with each request, decision, and committed movement.
 
 ## Authentication/account lifecycle

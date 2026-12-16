@@ -4,7 +4,7 @@
 
 ## Phase 0 — Idea and constraints
 - Capture stock-management goal, Cloudflare Workers/D1 preference, current prototype state, and confirmed approval workflow.
-- Confirmed: Member may submit item, supplier, receipt, and issue records; all Member submissions require Admin approval; declined requests can be revised/resubmitted; Members view approved inventory/reports but cannot directly edit/delete approved records.
+- Confirmed: Member may submit item, supplier, receipt, and issue records; all Member submissions require Admin approval; declined requests remain read-only and display the Admin rejection note; Members view approved inventory/reports but cannot directly edit/delete approved records.
 
 ## Phase 1 — Planning & Architecture (completed as project blueprint)
 - Review all architecture, requirements, roles/permissions, features, UI, technical, database, API, security, structure, and roadmap documents.
@@ -15,7 +15,7 @@
 ## Phase 2 — Frontend + Local Database Testing (completed; see repository implementation)
 - Inspect existing scaffold, local migrations and uncommitted work; keep all database activity local.
 - Reconcile local schema against the verified provided DDL, then add forward migration(s) and local fixtures for requests/revisions/decisions only after review.
-- Build UI vertical slices: Member pending submissions and history; Admin review queue; approval effects for items/suppliers/receipts/issues; declined request revision/resubmission.
+- Build UI vertical slices: Member pending submissions and history; Admin review queue; approval effects for items/suppliers/receipts/issues; read-only declined request history with rejection notes.
 - Verify pending requests do not affect approved catalogue, stock or reports; verify persistence after restart and local-only boundary.
 - **Gate:** Local UI and persistence were carried forward into Phase 3. See current local setup guide for repeatable commands.
 
@@ -23,7 +23,7 @@
 - Implement authentication, server sessions, Admin bootstrap/account management, authorization, request workflow, audit, and business operations.
 - Integrate frontend with real Worker APIs and verified local D1 schema/triggers.
 - Test unauthenticated/member/admin authorization, request ownership, duplicate/stale decisions, decline/resubmission, issue concurrency/FEFO, exports and error recovery.
-- **Gate:** Owner reports local testing of approval workflow, revisions/resubmissions, permissions, inventory operations, and UX acceptable. Phase 3 accepted for current scope; remaining issues below are tracked as follow-up rather than blockers.
+- **Gate:** Owner reports local testing of approval workflow, request rejection notes, permissions, inventory operations, and UX acceptable. Phase 3 accepted for current scope; remaining issues below are tracked as follow-up rather than blockers.
 
 ## Phase 4 — Database Finalization & Deployment (current phase; production readiness pending)
 - **Accepted local checkpoint:** local migration status, read-only database integrity checks, build validation, and owner-reported application testing are satisfactory. The local environment is stable for continued development and testing; remaining production work is not a local development blocker.
@@ -36,7 +36,7 @@
 - **Gate:** production remains NOT READY until every applicable checklist item is evidenced, reviewed, and separately authorized. Local readiness is accepted and may continue independently.
 
 ## Accepted Phase 3 follow-up items (not current-scope blockers)
-- Replace JSON receipt/issue revision-line editing with structured browser controls and add browser interaction coverage.
+- Add browser interaction coverage for request history and displayed rejection notes.
 - Perform additional authorization, CSRF/cross-origin, account-disable session revocation, and security-hardening review.
 - Attribute and measure the large JavaScript chunk before selecting an optimization.
 - Add broader receipt/issue approval, insufficient-stock atomicity, integration, and non-functional tests.
