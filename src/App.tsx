@@ -1,4 +1,4 @@
-﻿import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { IScannerControls } from '@zxing/browser'
 import { Icon, type IconName } from './components/Icon'
@@ -526,6 +526,21 @@ function App() {
   }, [mobileMenuOpen])
   const closeMessage = () => setMessageText('')
   const totals = data.products
+  // Inventory lookups are used repeatedly while filtering movements, batches,
+  // and location summaries. Build indexes once per inventory refresh instead
+  // of repeatedly scanning the full arrays during every render.
+  const { productsById, batchesByProductId } = useMemo(() => {
+    const productsById = new Map(data.products.map(product => [product.id, product]))
+    const batchesByProductId = new Map<number, Batch[]>()
+    for (const batch of data.batches) {
+      const productBatches = batchesByProductId.get(batch.productId)
+      if (productBatches) productBatches.push(batch)
+      else batchesByProductId.set(batch.productId, [batch])
+    }
+    return { productsById, batchesByProductId }
+  }, [data.products, data.batches])
+  const getProduct = (id: number) => productsById.get(id)
+  const getProductBatches = (id: number) => batchesByProductId.get(id) ?? []
   const pendingRequestCount = requests.filter(request => request.status === 'PENDING').length
 
   async function submitAuth(event: React.FormEvent<HTMLFormElement>) {
@@ -562,18 +577,18 @@ function App() {
       : expiredFilter === 'EXPIRED' ? isExpired && batch.quantity > 0 && !disposedByBatch.has(batch.id)
       : disposedByBatch.has(batch.id)
   }).filter(batch => {
-    const product = data.products.find(item => item.id === batch.productId)
+    const product = getProduct(batch.productId)
     return `${product?.name ?? ''} ${product?.brand ?? ''} ${batch.batchId} ${batch.expiry}`.toLocaleLowerCase().includes(expiredQuery.toLocaleLowerCase())
   }).sort((a, b) => a.expiry.localeCompare(b.expiry) || a.id - b.id)
-  const getProduct = (id: number) => data.products.find((product) => product.id === id)
   const issuePreviewOffsets = new Map<number, number>()
   const receiptPreviewItems = receiptItems.map(item => ({ item, product: getProduct(Number(item.productId)) }))
   const issuePreviewItems = issueItems.map(item => {
     const product = getProduct(Number(item.productId))
-    const datedBatches = data.batches
-      .filter(batch => batch.productId === Number(item.productId) && batch.quantity > 0 && batch.expiry && batch.expiry >= today())
+    const productBatches = getProductBatches(Number(item.productId))
+    const datedBatches = productBatches
+      .filter(batch => batch.quantity > 0 && batch.expiry && batch.expiry >= today())
       .sort((a, b) => a.expiry.localeCompare(b.expiry) || a.id - b.id)
-    const openingBatches = data.batches.filter(batch => batch.productId === Number(item.productId) && batch.quantity > 0 && !batch.expiry).sort((a,b)=>a.id-b.id)
+    const openingBatches = productBatches.filter(batch => batch.quantity > 0 && !batch.expiry).sort((a,b)=>a.id-b.id)
     const eligibleBatches = [...datedBatches,...openingBatches]
     const productId = Number(item.productId)
     const start = issuePreviewOffsets.get(productId) ?? 0
@@ -590,10 +605,18 @@ function App() {
   })
   const uniqueSuggestions = (values: string[]) => [...new Map(values.map(value => [value.trim().toLocaleLowerCase(), value.trim()])).values()].filter(Boolean).sort((a,b)=>a.localeCompare(b))
   const storeLocationSuggestions = uniqueSuggestions(data.products.map(product=>product.storeLocation))
-  const locationRecordCounts = storeLocationSuggestions.map(location=>({location,count:data.products.filter(product=>product.storeLocation.trim().toLocaleLowerCase()===location.toLocaleLowerCase()).length}))
+  const locationRecordCounts = (() => {
+    const counts = new Map<string, number>()
+    for (const product of data.products) {
+      const location = product.storeLocation.trim()
+      const key = location.toLocaleLowerCase()
+      if (key) counts.set(key, (counts.get(key) ?? 0) + 1)
+    }
+    return storeLocationSuggestions.map(location => ({ location, count: counts.get(location.toLocaleLowerCase()) ?? 0 }))
+  })()
   const selectedLocationProducts = locationInventoryDialog ? data.products.filter(product=>product.storeLocation.trim().toLocaleLowerCase()===locationInventoryDialog.location.toLocaleLowerCase()).sort((a,b)=>a.code.localeCompare(b.code)) : []
   const locationItems = locationInventoryDialog ? selectedLocationProducts.map(product=>{
-    const expired=data.batches.filter(batch=>batch.productId===product.id&&batch.quantity>0&&batch.expiry&&batch.expiry<today()).reduce((sum,batch)=>sum+batch.quantity,0)
+    const expired=getProductBatches(product.id).filter(batch=>batch.quantity>0&&batch.expiry&&batch.expiry<today()).reduce((sum,batch)=>sum+batch.quantity,0)
     return {...product,expired,available:Math.max(0,product.quantity-expired)}
   }) : []
   const unitSuggestions = uniqueSuggestions(data.products.map(product=>product.unit))
@@ -604,7 +627,7 @@ function App() {
   const visibleProducts = productStatusFilter === 'LOW_STOCK'
     ? filteredProducts.filter(item => item.quantity <= item.minimum)
     : filteredProducts
-  const filteredMovements = [...data.movements].filter((row) => { const item = getProduct(row.productId); return `${item?.code} ${item?.name} ${row.party} ${row.batchId}`.toLowerCase().includes(filter.toLowerCase()) }).sort((a, b) => b.id - a.id)
+  const filteredMovements = data.movements.filter((row) => { const item = getProduct(row.productId); return `${item?.code} ${item?.name} ${row.party} ${row.batchId}`.toLowerCase().includes(filter.toLowerCase()) }).sort((a, b) => b.id - a.id)
 
   async function archiveItem(item:Product) {
     const response=await apiFetch('/api/items/'+item.id+'/archive',{method:'PATCH'})
@@ -1028,7 +1051,7 @@ function App() {
     const {location}=locationInventoryDialog
     const locationProducts=data.products.filter(product=>product.storeLocation.trim().toLocaleLowerCase()===location.toLocaleLowerCase()).sort((a,b)=>a.code.localeCompare(b.code))
     const rows=locationProducts.map(product=>{
-      const expired=data.batches.filter(batch=>batch.productId===product.id&&batch.quantity>0&&batch.expiry&&batch.expiry<today()).reduce((sum,batch)=>sum+batch.quantity,0)
+      const expired=getProductBatches(product.id).filter(batch=>batch.quantity>0&&batch.expiry&&batch.expiry<today()).reduce((sum,batch)=>sum+batch.quantity,0)
       return[product.code,product.name,`${Math.max(0,product.quantity-expired)} ${product.unit}`,expired?`${expired} ${product.unit}`:'']
     })
     const extra=`<div class="meta"><div class="line"><b>Date:</b> ${fmtDate(today())}</div><div class="line"><b>Store / Location:</b> ${location}</div></div>`
