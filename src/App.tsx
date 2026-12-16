@@ -58,7 +58,7 @@ function itemNameDistance(left:string,right:string) {
 
 function App() {
   const localBypassEnabled = import.meta.env.DEV && new URLSearchParams(window.location.search).get('local-test') === '1'
-  const [account, setAccount] = useState<Account | null>(() => localBypassEnabled ? { id: 0, displayName: 'Local Tester', email: 'local-tester@localhost', role: 'ADMIN' } : null)
+  const [account, setAccount] = useState<Account | null>(null)
   const [setupRequired, setSetupRequired] = useState<boolean | null>(null)
   const [authReady, setAuthReady] = useState(localBypassEnabled)
   const apiFetch = (input: RequestInfo | URL, init: RequestInit = {}) => fetch(input, {
@@ -330,7 +330,17 @@ function App() {
     }
   }
   useEffect(() => {
-    if (localBypassEnabled) return
+    if (localBypassEnabled) {
+      let active = true
+      void apiFetch('/api/auth/me').then(async response => {
+        if (!response.ok) throw new Error('Local test access is unavailable.')
+        const result = await response.json() as { account: Account }
+        if (active) setAccount(result.account)
+      }).catch(error => {
+        if (active) setAuthError(error instanceof Error ? error.message : 'Could not connect to local test access.')
+      })
+      return () => { active = false }
+    }
     void (async () => {
       try {
         const [status, me] = await Promise.all([apiFetch('/api/auth/setup-status'), apiFetch('/api/auth/me')])
@@ -527,7 +537,7 @@ function App() {
   // session exists.
 
   const authScreen = !authReady
-    ? <main className="auth-shell"><section className="auth-card"><div className="brand-mark">S<span>+</span></div><p>Connecting to the local account service...</p></section></main>
+    ? <main className="auth-shell"><section className="auth-card"><div className="brand-mark">S<span>+</span></div><p>{localBypassEnabled ? 'Connecting to local test access...' : 'Connecting to the local account service...'}</p>{authError && <div className="auth-error" role="alert">{authError}</div>}</section></main>
     : !account
       ? <main className="auth-shell"><section className="auth-card"><div className="brand-mark">S<span>+</span></div><p className="auth-kicker">STOCKROOM - ADK IMS</p><h1>{setupRequired ? 'Set up your Admin account' : 'Sign in to Stockroom'}</h1><p>{setupRequired ? 'Create the first Admin account for this production database.' : 'Sign in to access ADK IMS inventory.'}</p>{authError && <div className="auth-error" role="alert">{authError}</div>}<form className="auth-form" onSubmit={submitAuth}>{setupRequired && <><label className="field"><span>One-time setup key</span><input type="password" autoComplete="off" required value={setupKey} onChange={e=>setSetupKey(e.target.value)}/></label><label className="field"><span>Display name</span><input autoComplete="name" required maxLength={120} value={authForm.displayName} onChange={e=>setAuthForm({...authForm,displayName:e.target.value})}/></label></>}<label className="field"><span>Email</span><input type="email" autoComplete="email" required maxLength={254} value={authForm.email} onChange={e=>setAuthForm({...authForm,email:e.target.value})}/></label><label className="field"><span>Password {setupRequired && '(6-128 characters)'}</span><input type="password" autoComplete={setupRequired?'new-password':'current-password'} required minLength={setupRequired?6:1} maxLength={128} value={authForm.password} onChange={e=>setAuthForm({...authForm,password:e.target.value})}/></label><button className="button primary auth-submit" disabled={authBusy}>{authBusy?'Please wait...':setupRequired?'Create Admin account':'Sign in'}</button></form><p className="auth-safety">Your setup key is temporary. Never reuse your Admin password elsewhere.</p></section></main>
       : null
@@ -594,7 +604,7 @@ function App() {
 
   function startItemEdit(item: Product) {
     setEditingItemId(item.id)
-    setItemForm({ code:item.code, name:item.name, unit:item.unit, brand:item.brand==='ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â'?'':item.brand, minimum:String(item.minimum), storeLocation:item.storeLocation, openingBalance:String(item.openingBalance) })
+    setItemForm({ code:item.code, name:item.name, unit:item.unit, brand:item.brand, minimum:String(item.minimum), storeLocation:item.storeLocation, openingBalance:String(item.openingBalance) })
     setItemCodeStatus('idle')
     openItemDialog()
   }
@@ -1190,36 +1200,36 @@ function MemberDashboard({ requests, movements, getProduct }: {
   const recentActivity = [...requests].sort((a,b) => b.id-a.id).slice(0,8)
   const requestLabel = (type:string) => type === 'ITEM' ? 'New item' : type === 'SUPPLIER' ? 'New supplier' : type === 'RECEIPT' ? 'Stock receipt' : type === 'ISSUE' ? 'Stock issue' : type
   const requestDetail = (request:typeof requests[number]) => {
-    if (request.itemName) return `${request.itemName}${request.itemCode ? ` ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· ${request.itemCode}` : ''}`
+    if (request.itemName) return `${request.itemName}${request.itemCode ? ` · ${request.itemCode}` : ''}`
     const name = request.payload.name
     if (typeof name === 'string') return name
     if (Array.isArray(request.payload.items)) return `${request.payload.items.length} item ${request.payload.items.length === 1 ? 'line' : 'lines'}`
     return 'Request details'
   }
-  const dateLabel = (date:string|null) => date ? fmtDate(date.slice(0,10)) : 'ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â'
+  const dateLabel = (date:string|null) => date ? fmtDate(date.slice(0,10)) : '—'
   const statusLabel = (status:string) => status === 'DECLINED' ? 'Rejected' : status === 'APPROVED' ? 'Approved' : 'Pending'
 
   return <div className="member-dashboard-grid">
     <section className="panel member-dashboard-panel" aria-labelledby="member-pending-title">
       <div className="panel-heading"><div><h2 id="member-pending-title">Pending</h2><p>Waiting for Admin review</p></div><span className="count-chip">{pending.length}</span></div>
-      {pending.length ? <ul className="member-dashboard-list">{pending.slice(0,5).map(request=><li key={request.id}><div><b>{requestLabel(request.type)}</b><small>{requestDetail(request)} ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· Submitted {dateLabel(request.submittedAt)}</small></div><span className="badge warning"><i/>Pending</span></li>)}</ul> : <Empty icon="approvals" title="No pending requests" text="New submissions waiting for review will appear here."/>}
+      {pending.length ? <ul className="member-dashboard-list">{pending.slice(0,5).map(request=><li key={request.id}><div><b>{requestLabel(request.type)}</b><small>{requestDetail(request)} · Submitted {dateLabel(request.submittedAt)}</small></div><span className="badge warning"><i/>Pending</span></li>)}</ul> : <Empty icon="approvals" title="No pending requests" text="New submissions waiting for review will appear here."/>}
     </section>
     <section className="panel member-dashboard-panel" aria-labelledby="member-approval-title">
       <div className="panel-heading"><div><h2 id="member-approval-title">Approval</h2><p>Requests approved by an Admin</p></div><span className="count-chip">{approved.length}</span></div>
-      {approved.length ? <ul className="member-dashboard-list">{approved.slice(0,5).map(request=><li key={request.id}><div><b>{requestLabel(request.type)}</b><small>{requestDetail(request)} ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· {request.reviewerName ? `Reviewed by ${request.reviewerName}` : 'Reviewed'} ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· {dateLabel(request.decisionAt)}</small></div><span className="badge good"><i/>Approved</span></li>)}</ul> : <Empty icon="approvals" title="No approvals yet" text="Approved requests will appear here."/>}
+      {approved.length ? <ul className="member-dashboard-list">{approved.slice(0,5).map(request=><li key={request.id}><div><b>{requestLabel(request.type)}</b><small>{requestDetail(request)} · {request.reviewerName ? `Reviewed by ${request.reviewerName}` : 'Reviewed'} · {dateLabel(request.decisionAt)}</small></div><span className="badge good"><i/>Approved</span></li>)}</ul> : <Empty icon="approvals" title="No approvals yet" text="Approved requests will appear here."/>}
     </section>
     <section className="panel member-dashboard-panel" aria-labelledby="member-rejected-title">
       <div className="panel-heading"><div><h2 id="member-rejected-title">Rejected</h2><p>Review the reason provided for each decision</p></div><span className="count-chip">{rejected.length}</span></div>
-      {rejected.length ? <ul className="member-dashboard-list member-rejected-list">{rejected.slice(0,5).map(request=><li key={request.id}><div><b>{requestLabel(request.type)} ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· {requestDetail(request)}</b><small>Rejected {dateLabel(request.decisionAt)}{request.reviewerName ? ` by ${request.reviewerName}` : ''}</small><p className="rejection-note"><strong>Reason:</strong> {request.note?.trim() || 'No rejection note provided.'}</p></div><span className="badge declined"><i/>Rejected</span></li>)}</ul> : <Empty icon="approvals" title="No rejected requests" text="If a request is rejected, its reason will be shown here."/>}
+      {rejected.length ? <ul className="member-dashboard-list member-rejected-list">{rejected.slice(0,5).map(request=><li key={request.id}><div><b>{requestLabel(request.type)} · {requestDetail(request)}</b><small>Rejected {dateLabel(request.decisionAt)}{request.reviewerName ? ` by ${request.reviewerName}` : ''}</small><p className="rejection-note"><strong>Reason:</strong> {request.note?.trim() || 'No rejection note provided.'}</p></div><span className="badge declined"><i/>Rejected</span></li>)}</ul> : <Empty icon="approvals" title="No rejected requests" text="If a request is rejected, its reason will be shown here."/>}
     </section>
     <section className="panel member-dashboard-panel" aria-labelledby="member-transactions-title">
       <div className="panel-heading"><div><h2 id="member-transactions-title">My Recent Transactions</h2><p>Latest approved stockroom movements</p></div></div>
-      {recentMovements.length ? <div className="table-wrap member-transactions-table"><table><thead><tr><th>DATE</th><th>ITEM</th><th>TYPE</th><th>QTY</th><th>PARTY</th></tr></thead><tbody>{recentMovements.map(movement=><tr key={movement.id}><td>{dateLabel(movement.date)}</td><td>{getProduct(movement.productId)?.name ?? 'Inventory item'}</td><td>{movement.type === 'RECEIVED' || movement.type === 'OPENING' ? 'Received' : movement.type === 'DISPOSAL' ? 'Disposed' : 'Issued'}</td><td>{movement.type === 'RECEIVED' || movement.type === 'OPENING' ? '+' : 'ÃƒÆ’Ã‚Â¢Ãƒâ€¹Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢'}{movement.quantity}</td><td>{movement.party}</td></tr>)}</tbody></table></div> : <Empty icon="issue" title="No transactions yet" text="Approved stock movements will appear here."/>}
+      {recentMovements.length ? <div className="table-wrap member-transactions-table"><table><thead><tr><th>DATE</th><th>ITEM</th><th>TYPE</th><th>QTY</th><th>PARTY</th></tr></thead><tbody>{recentMovements.map(movement=><tr key={movement.id}><td>{dateLabel(movement.date)}</td><td>{getProduct(movement.productId)?.name ?? 'Inventory item'}</td><td>{movement.type === 'RECEIVED' || movement.type === 'OPENING' ? 'Received' : movement.type === 'DISPOSAL' ? 'Disposed' : 'Issued'}</td><td>{movement.type === 'RECEIVED' || movement.type === 'OPENING' ? '+' : '−'}{movement.quantity}</td><td>{movement.party}</td></tr>)}</tbody></table></div> : <Empty icon="issue" title="No transactions yet" text="Approved stock movements will appear here."/>}
       <p className="member-data-scope">These are recent approved stockroom movements visible to your account.</p>
     </section>
     <section className="panel member-dashboard-panel member-activity-panel" aria-labelledby="member-activity-title">
       <div className="panel-heading"><div><h2 id="member-activity-title">Personal activity history</h2><p>Your recent submissions and their decision history</p></div></div>
-      {recentActivity.length ? <ul className="member-dashboard-list">{recentActivity.map(request=><li key={request.id}><div><b>{requestLabel(request.type)} ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· {requestDetail(request)}</b><small>Submitted {dateLabel(request.submittedAt)}{request.decisionAt ? ` ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· Reviewed ${dateLabel(request.decisionAt)}` : ''}</small>{request.status === 'DECLINED' && <p className="rejection-note"><strong>Rejection reason:</strong> {request.note?.trim() || 'No rejection note provided.'}</p>}</div><span className={`badge ${request.status === 'APPROVED' ? 'good' : request.status === 'DECLINED' ? 'declined' : 'warning'}`}><i/>{statusLabel(request.status)}</span></li>)}</ul> : <Empty icon="audit" title="No activity yet" text="Your submitted requests and their status changes will appear here."/>}
+      {recentActivity.length ? <ul className="member-dashboard-list">{recentActivity.map(request=><li key={request.id}><div><b>{requestLabel(request.type)} · {requestDetail(request)}</b><small>Submitted {dateLabel(request.submittedAt)}{request.decisionAt ? ` · Reviewed ${dateLabel(request.decisionAt)}` : ''}</small>{request.status === 'DECLINED' && <p className="rejection-note"><strong>Rejection reason:</strong> {request.note?.trim() || 'No rejection note provided.'}</p>}</div><span className={`badge ${request.status === 'APPROVED' ? 'good' : request.status === 'DECLINED' ? 'declined' : 'warning'}`}><i/>{statusLabel(request.status)}</span></li>)}</ul> : <Empty icon="audit" title="No activity yet" text="Your submitted requests and their status changes will appear here."/>}
     </section>
   </div>
 }
