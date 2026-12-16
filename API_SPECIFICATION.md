@@ -27,36 +27,34 @@ Account bootstrap, credential setup/reset contract, session implementation/stora
 | GET | `/api/items/{id}` | Approved item details | Authenticated |
 | GET | `/api/reports/stock-issued?month=YYYY-MM&location=<value>` | Monthly net issued quantities grouped by item and exact location; empty location selects unassigned items | Authenticated |
 | GET | `/api/suppliers` | Approved suppliers | Authenticated |
+| POST | `/api/suppliers` | Create an approved supplier | Authenticated Member or Admin; returns `201`; duplicate name returns `409` |
 | GET | `/api/inventory/balances` | Approved item/batch balances | Authenticated |
 | GET | `/api/reports/movements` | Approved ledger with filters/pagination | Authenticated |
 | GET | `/api/reports/items` | Approved item report/export | Authenticated |
 | GET | `/api/reports/expiry` | Approved expiry report | Authenticated |
 
-## Member submissions and revisions (proposed resource contract)
+## Member submissions (proposed resource contract)
 | Method | Path | Purpose | Access |
 |---|---|---|---|
-| POST | `/api/requests/suppliers` | Submit supplier name and optional contact person/number for review | Member; Admin behavior TBD |
-| POST | `/api/requests/suppliers` | Submit supplier name and optional contact person/number for review | Member; Admin behavior TBD |
+| POST | `/api/requests/suppliers` | Submit supplier name and optional contact person/number for review | Legacy request type; new supplier creation uses `POST /api/suppliers` |
 | POST | `/api/requests/receipts` | Submit single/multi-line receipt request | Member; Admin behavior TBD |
 | POST | `/api/requests/issues` | Submit issue request | Member; Admin behavior TBD |
 | GET | `/api/requests/mine` | Own request history/status | Member; Admin may also use |
-| POST | `/api/requests/{id}/revisions` | Revise a declined own request and resubmit | Request owner only (Member) |
 
 The Worker additionally exposes `GET /api/requests` (Admin sees the review queue; Member sees only their own history), `POST /api/requests` (Member submission), `POST /api/requests/{id}/decision` (Admin approve/decline), `GET /api/audit-events` (Admin only), and `GET/POST /api/auth/members` plus `POST /api/auth/members/{id}/archive` (Admin only). These local-prototype routes are the implemented contract; the logical paths in the earlier tables remain architectural naming proposals.
 
 ## Phase 3 verification and known limitations
 - Local HTTP checks against a disposable D1 confirmed anonymous audit access returns `401`; Member access to audit, Member-account listing, and disposal listing returns `403`; Admin request submission returns `403`; invalid submission data returns `400`; repeat decisions return `409`.
-- An initial decline → revision → approve run exposed a Worker bug: the revision/status transition committed but the API reported `409` and skipped `REQUEST_RESUBMITTED` audit creation. The correlated audit query has been corrected; a clean rerun is required before calling the revision workflow verified.
-- Remaining integration coverage: successful edited resubmission and audit history on the corrected Worker, request ownership/stale/idempotency denial, approval effects for receipt/issue, stock conflict atomicity, and cross-account data isolation.
-- Receipt/issue revision item lines are currently edited as JSON in the local UI; replace with structured line controls before treating the UX as complete.
+- Remaining integration coverage: declined-request note display and revision-route rejection, approval effects for receipt/issue, stock conflict atomicity, and cross-account data isolation.
+- Declined requests are read-only; no revision editor is available.
 - Local test environment only; no remote schema, production security posture, or deployment is verified.
-- Clean isolated HTTP workflow rerun passed: one-time Admin setup and Member provisioning; anonymous and Member authorization denials; Admin cannot submit; Member submits, Admin declines, Member resubmits edited revision 2, duplicate and stale revision attempts return `409`, Admin approves exactly once, duplicate decision returns `409`, Member sees corrected approved item, a second Member cannot see the request, and Admin audit history contains `REQUEST_DECLINED`, `REQUEST_RESUBMITTED`, and `REQUEST_APPROVED`. Invalid revision payload returns `400`.
+- Previous verification covered the historical resubmission flow before that feature was removed. The new declined-request note display and read-only behavior have not yet been browser- or API-tested.
 - Still unverified end-to-end: receipt and issue approval ledger effects, insufficient-stock issue rejection/no-partial-write, cross-origin mutation denial, account disable/session revocation, and browser interaction tests.
 - Bundle diagnosis: the build emits a 477,199-byte `esm-CL-*.js` chunk despite lazy-loading the scanner. Replacing the shared Lucide barrel with per-icon imports did not change it; current evidence does not justify attributing that chunk to Lucide. Main client JS is 320,286 bytes (91,680 bytes gzip). A sourcemap-based module attribution is still needed before further optimization.
 
 Submission response returns request ID, `PENDING` status, creation time, and safe summary. It does not represent approved data and must not mutate balances or approved tables. Request payloads are typed by request kind and validated server-side.
 
-Revision requests include `expectedRevision`, a client-generated `idempotencyKey`, and the edited typed `payload`. The server accepts revisions only from the owning Member while status is `DECLINED` and the supplied revision matches the latest revision. The revision snapshot, status transition back to `PENDING`, and audit event are committed together. Previously submitted revisions and decisions remain immutable. The local UI provides typed controls for item/supplier requests and an editable JSON item-lines field for receipt/issue requests.
+Declined requests are read-only and cannot be revised or resubmitted. Member request history shows the recorded Admin rejection note or “No rejection note provided.” Older revision records remain preserved as historical data and are no longer writable through the API.
 
 ## Admin review (proposed)
 | Method | Path | Purpose | Access |

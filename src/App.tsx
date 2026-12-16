@@ -1,11 +1,11 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import type { IScannerControls } from '@zxing/browser'
 import { Icon, type IconName } from './components/Icon'
 import { AlertModal, type AlertModalTone } from './components/AlertModal'
 import './App.css'
-
 type View = 'dashboard' | 'items' | 'suppliers' | 'restock' | 'issue' | 'reports' | 'access' | 'audit' | 'approvals' | 'expired'
-type ExpiredFilter = 'ACTIVE' | 'EXPIRED' | 'DISPOSED'
+type ExpiredFilter = 'ACTIVE' | 'EXPIRING' | 'EXPIRED' | 'DISPOSED'
 type Account = { id: number; displayName: string; email: string; role: 'ADMIN' | 'MEMBER' }
 type Product = { id: number; code: string; name: string; unit: string; brand: string; minimum: number; storeLocation: string; openingBalance: number; quantity: number }
 type Batch = { id: number; productId: number; batchId: string; supplierBatch: string; expiry: string; quantity: number }
@@ -13,6 +13,8 @@ type Movement = { id: number; date: string; productId: number; batchId: string; 
 type Supplier = { id: number; name: string; contactPerson: string; contactNumber: string; active: boolean }
 type InventoryData = { products: Product[]; batches: Batch[]; movements: Movement[]; suppliers: Supplier[] }
 type ReportDialogState = { type: 'PHYSICAL_COUNT' | 'STOCK_ISSUED'; location: string }
+type LocationInventoryDialogState = { location: string }
+type BulkEntryRow = { source:string; productId:string; quantity:string; expiry?:string; suggestionId:string; error:string }
 type ScanTarget = { type: 'receipt'; lineIndex: number } | { type: 'issue' } | { type: 'new-item' }
 
 const nav: { id: View; label: string; icon: IconName }[] = [
@@ -29,11 +31,41 @@ const nav: { id: View; label: string; icon: IconName }[] = [
 const pageTitle: Record<View, string> = { dashboard: 'Overview', items: 'Item catalogue', suppliers: 'Suppliers', restock: 'Receive stock', issue: 'Issue stock', reports: 'Stock reports', access: 'Create Member account', audit: 'Trail logs', approvals: 'Requests', expired: 'Expired Items' }
 const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dubai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
 const fmtDate = (date: string) => new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Dubai', day: '2-digit', month: '2-digit', year: 'numeric' }).format(new Date(`${date}T12:00:00Z`)).replaceAll('/', '-')
+const normalizeItemName = (value:string) => value.toLocaleLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g,'').replace(/[^\p{L}\p{N}]+/gu,' ').trim()
+function parseBulkExpiry(value:string):string|null {
+  const text=value.trim()
+  const iso=text.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/)
+  const shortDate=text.match(/^(\d{1,2})\.(\d{1,2})\.(\d{2})$/)
+  let year:number,month:number,day:number
+  if(iso){year=Number(iso[1]);month=Number(iso[2]);day=Number(iso[3])}
+  else if(shortDate){month=Number(shortDate[1]);day=Number(shortDate[2]);year=2000+Number(shortDate[3])}
+  else {
+    return null
+  }
+  const date=new Date(Date.UTC(year,month-1,day))
+  if(date.getUTCFullYear()!==year||date.getUTCMonth()!==month-1||date.getUTCDate()!==day)return null
+  return `${year.toString().padStart(4,'0')}-${month.toString().padStart(2,'0')}-${day.toString().padStart(2,'0')}`
+}
+function itemNameDistance(left:string,right:string) {
+  const a=normalizeItemName(left),b=normalizeItemName(right)
+  if(!a||!b)return 1
+  const previous=Array.from({length:b.length+1},(_,index)=>index)
+  for(let i=1;i<=a.length;i++){
+    let diagonal=previous[0];previous[0]=i
+    for(let j=1;j<=b.length;j++){const above=previous[j];previous[j]=Math.min(previous[j]+1,previous[j-1]+1,diagonal+(a[i-1]===b[j-1]?0:1));diagonal=above}
+  }
+  return previous[b.length]/Math.max(a.length,b.length)
+}
 
 function App() {
+  const localBypassEnabled = import.meta.env.DEV && new URLSearchParams(window.location.search).get('local-test') === '1'
   const [account, setAccount] = useState<Account | null>(null)
   const [setupRequired, setSetupRequired] = useState<boolean | null>(null)
-  const [authReady, setAuthReady] = useState(false)
+  const [authReady, setAuthReady] = useState(localBypassEnabled)
+  const apiFetch = (input: RequestInfo | URL, init: RequestInit = {}) => fetch(input, {
+    ...init,
+    headers: { ...Object.fromEntries(new Headers(init.headers).entries()), ...(localBypassEnabled ? { 'X-Local-Test-Role': 'ADMIN' } : {}) },
+  })
   const [authForm, setAuthForm] = useState({ displayName: '', email: '', password: '' })
   const [setupKey, setSetupKey] = useState('')
   const [authBusy, setAuthBusy] = useState(false)
@@ -57,9 +89,14 @@ function App() {
   }
   const [filter, setFilter] = useState('')
   const [reportDialog, setReportDialog] = useState<ReportDialogState | null>(null)
+  const [locationInventoryDialog, setLocationInventoryDialog] = useState<LocationInventoryDialogState | null>(null)
+  const locationInventoryOpen = locationInventoryDialog !== null
+  const locationInventoryDialogRef = useRef<HTMLElement>(null)
+  const locationInventoryCloseRef = useRef<HTMLButtonElement>(null)
+  const locationInventoryReturnFocus = useRef<HTMLElement | null>(null)
   const [reportBusy, setReportBusy] = useState(false)
   const [productStatusFilter, setProductStatusFilter] = useState<'LOW_STOCK' | null>(null)
-  const [days, setDays] = useState('30')
+  const [days, setDays] = useState('15')
   const [expiredQuery, setExpiredQuery] = useState('')
   const [expiredFilter, setExpiredFilter] = useState<ExpiredFilter>('EXPIRED')
   const [disposalBatch, setDisposalBatch] = useState<Batch | null>(null)
@@ -68,9 +105,13 @@ function App() {
   const [selectedExpiredBatch, setSelectedExpiredBatch] = useState<Batch | null>(null)
   const [disposals, setDisposals] = useState<{id:number;batchDbId:number;batchId:string;productId:number;itemName:string;itemCode:string;unit:string;brand:string;quantity:number;reason:string;notes:string;date:string;disposedBy:string;disposedAt:string}[]>([])
   const [issueItems, setIssueItems] = useState<{productId:string;quantity:string}[]>([{productId:'',quantity:''}])
+  const [issueBulkText,setIssueBulkText]=useState('')
+  const [issueBulkRows,setIssueBulkRows]=useState<BulkEntryRow[]|null>(null)
   const [issueParty, setIssueParty] = useState('')
   const [issueReference, setIssueReference] = useState('')
   const [receiptItems, setReceiptItems] = useState<{productId:string;quantity:string;expiry:string}[]>([{productId:'',quantity:'',expiry:''}])
+  const [receiptBulkText,setReceiptBulkText]=useState('')
+  const [receiptBulkRows,setReceiptBulkRows]=useState<BulkEntryRow[]|null>(null)
   const [scanTarget, setScanTarget] = useState<ScanTarget | null>(null)
   const [scanError, setScanError] = useState('')
   const [scanStarting, setScanStarting] = useState(false)
@@ -88,6 +129,11 @@ function App() {
   const [supplierForm, setSupplierForm] = useState({ name: '', contactPerson: '', contactNumber: '' })
   const [itemForm, setItemForm] = useState({ code: '', name: '', unit: '', brand: '', minimum: '0', storeLocation: '', openingBalance: '0' })
   const [editingItemId, setEditingItemId] = useState<number | null>(null)
+  const [itemDialogOpen, setItemDialogOpen] = useState(false)
+  const itemDialogRef = useRef<HTMLElement>(null)
+  const itemDialogCloseRef = useRef<HTMLButtonElement>(null)
+  const itemDialogReturnFocus = useRef<HTMLElement | null>(null)
+  const closeItemDialogRef = useRef<() => void>(() => {})
   const [itemCodeStatus, setItemCodeStatus] = useState<'idle'|'checking'|'available'|'duplicate'|'error'>('idle')
   const itemCodeCheckGeneration = useRef(0)
   const [memberForm, setMemberForm] = useState({ displayName: '', email: '', password: '' })
@@ -98,7 +144,6 @@ function App() {
   const [selectedRequestIds, setSelectedRequestIds] = useState<Set<number>>(() => new Set())
   const [bulkDecisionBusy, setBulkDecisionBusy] = useState(false)
   const bulkDecisionLock = useRef(false)
-  const [revisionTarget,setRevisionTarget]=useState<(typeof requests)[number]|null>(null)
   const submissionLocks = useRef(new Set<string>())
   const submissionKeys = useRef(new Map<string, { fingerprint: string; key: string }>())
   const [submitting, setSubmitting] = useState<Record<string, boolean>>({})
@@ -160,7 +205,7 @@ function App() {
   async function loadInventory() {
     setLoading(true)
     try {
-      const response = await fetch('/api/inventory')
+      const response = await apiFetch('/api/inventory')
       if (!response.ok) throw new Error('Inventory service returned an error.')
       setData(await response.json() as InventoryData)
       setReady(true)
@@ -178,7 +223,7 @@ function App() {
     }
     setItemCodeStatus('checking')
     try {
-      const response = await fetch(`/api/items/code-check?code=${encodeURIComponent(normalized)}`)
+      const response = await apiFetch(`/api/items/code-check?code=${encodeURIComponent(normalized)}`)
       const result = await response.json() as { exists?: boolean; error?: { message?: string } }
       if (!response.ok) throw new Error(result.error?.message ?? 'Could not check item ID.')
       if (generation !== itemCodeCheckGeneration.current) return null
@@ -194,7 +239,7 @@ function App() {
     }
   }
   async function loadRequests({notify=true}:{notify?:boolean}={}) {
-    const response=await fetch('/api/requests');const result=await response.json() as {requests?:typeof requests;error?:{message?:string}}
+    const response=await apiFetch('/api/requests');const result=await response.json() as {requests?:typeof requests;error?:{message?:string}}
     if(!response.ok)throw new Error(result.error?.message??'Could not load requests.')
     const next=result.requests??[],snapshot=requestSnapshot.current
     if(notify&&snapshot&&snapshot.accountId===account?.id&&account){
@@ -210,13 +255,13 @@ function App() {
     }
     requestSnapshot.current={accountId:account?.id??0,requests:next};setRequests(next)
   }
-  async function submitRequest(type:'ITEM'|'SUPPLIER'|'RECEIPT'|'ISSUE',payload:Record<string,unknown>,idempotencyKey:string) { const response=await fetch('/api/requests',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type,...payload,idempotencyKey})});const result=await response.json() as {error?:{message?:string}};if(!response.ok)throw new Error(result.error?.message??'Request could not be submitted.');await loadRequests() }
+  async function submitRequest(type:'ITEM'|'SUPPLIER'|'RECEIPT'|'ISSUE',payload:Record<string,unknown>,idempotencyKey:string) { const response=await apiFetch('/api/requests',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type,...payload,idempotencyKey})});const result=await response.json() as {error?:{message?:string}};if(!response.ok)throw new Error(result.error?.message??'Request could not be submitted.');await loadRequests() }
   async function decideRequest(id:number,decision:'APPROVE'|'DECLINE') {
     if (decidingRequestRef.current === id) return
     decidingRequestRef.current = id
     setDecidingRequest(id)
     try {
-      const response=await fetch('/api/requests/'+id+'/decision',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({decision})})
+      const response=await apiFetch('/api/requests/'+id+'/decision',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({decision})})
       const result=await response.json() as {error?:{message?:string;code?:string}}
       if(!response.ok) {
         if (result.error?.code === 'REQUEST_NOT_PENDING') {
@@ -270,7 +315,7 @@ function App() {
     try{
       for(const request of targets){
         try{
-          const response=await fetch(`/api/requests/${request.id}/decision`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({decision})})
+          const response=await apiFetch(`/api/requests/${request.id}/decision`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({decision})})
           const result=await response.json() as {error?:{message?:string}}
           if(!response.ok)throw new Error(result.error?.message??'Request decision failed.')
           succeeded++
@@ -290,34 +335,28 @@ function App() {
       setBulkDecisionBusy(false)
     }
   }
-function editRequest(request:typeof requests[number]) {
-    setRevisionTarget(request)
-  }
-  async function reviseRequest(payload:Record<string,unknown>) {
-    if(!revisionTarget)return
-    if(!beginSubmission('revision'))return
-    try{
-      const key=submissionKey(`revision:${revisionTarget.id}:${revisionTarget.revision}`,payload)
-      const response=await fetch(`/api/requests/${revisionTarget.id}/revisions`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({expectedRevision:revisionTarget.revision,idempotencyKey:key,payload})})
-      const result=await response.json() as {error?:{message?:string;code?:string}}
-      if(!response.ok){if(result.error?.code==='INVALID_REQUEST_STATE')completeSubmission(`revision:${revisionTarget.id}:${revisionTarget.revision}`);setMessage(result.error?.message??'Could not resubmit request.');return}
-      completeSubmission(`revision:${revisionTarget.id}:${revisionTarget.revision}`)
-      try{await loadRequests();setRevisionTarget(null);setMessage('Request resubmitted for Admin review.')}
-      catch(error){setMessage(error instanceof Error?error.message:'Request was resubmitted, but history could not be refreshed.')}
-    }catch(error){setMessage(error instanceof Error?error.message:'Could not connect to the request service.')}
-    finally{endSubmission('revision')}
-  }
   useEffect(() => {
+    if (localBypassEnabled) {
+      let active = true
+      void apiFetch('/api/auth/me').then(async response => {
+        if (!response.ok) throw new Error('Local test access is unavailable.')
+        const result = await response.json() as { account: Account }
+        if (active) setAccount(result.account)
+      }).catch(error => {
+        if (active) setAuthError(error instanceof Error ? error.message : 'Could not connect to local test access.')
+      })
+      return () => { active = false }
+    }
     void (async () => {
       try {
-        const [status, me] = await Promise.all([fetch('/api/auth/setup-status'), fetch('/api/auth/me')])
+        const [status, me] = await Promise.all([apiFetch('/api/auth/setup-status'), apiFetch('/api/auth/me')])
         const setup = await status.json() as { setupRequired: boolean }
         setSetupRequired(setup.setupRequired)
         if (me.ok) setAccount((await me.json() as { account: Account }).account)
       } catch { setAuthError('Could not connect to the local account service.') }
       finally { setAuthReady(true) }
     })()
-  }, [])
+  }, [localBypassEnabled])
   useEffect(() => () => {
     scanGeneration.current += 1
     scannerControls.current?.stop()
@@ -360,10 +399,8 @@ function editRequest(request:typeof requests[number]) {
     setItemForm(form => ({ ...form, code: barcode }))
     setView('items')
     setProductStatusFilter(null)
-    window.setTimeout(() => {
-      document.getElementById('new-item')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-      document.querySelector<HTMLInputElement>('#new-item input')?.focus({ preventScroll: true })
-    }, 0)
+    setEditingItemId(null)
+    openItemDialog()
   }
   async function startScanner() {
     const video = scanVideo.current
@@ -489,12 +526,27 @@ function editRequest(request:typeof requests[number]) {
   }, [mobileMenuOpen])
   const closeMessage = () => setMessageText('')
   const totals = data.products
+  // Inventory lookups are used repeatedly while filtering movements, batches,
+  // and location summaries. Build indexes once per inventory refresh instead
+  // of repeatedly scanning the full arrays during every render.
+  const { productsById, batchesByProductId } = useMemo(() => {
+    const productsById = new Map(data.products.map(product => [product.id, product]))
+    const batchesByProductId = new Map<number, Batch[]>()
+    for (const batch of data.batches) {
+      const productBatches = batchesByProductId.get(batch.productId)
+      if (productBatches) productBatches.push(batch)
+      else batchesByProductId.set(batch.productId, [batch])
+    }
+    return { productsById, batchesByProductId }
+  }, [data.products, data.batches])
+  const getProduct = (id: number) => productsById.get(id)
+  const getProductBatches = (id: number) => batchesByProductId.get(id) ?? []
   const pendingRequestCount = requests.filter(request => request.status === 'PENDING').length
 
   async function submitAuth(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault(); setAuthBusy(true); setAuthError('')
     try {
-      const response = await fetch(setupRequired ? '/api/auth/setup' : '/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json', ...(setupRequired ? { 'X-Admin-Setup-Key': setupKey } : {}) }, body: JSON.stringify(authForm) })
+      const response = await apiFetch(setupRequired ? '/api/auth/setup' : '/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json', ...(setupRequired ? { 'X-Admin-Setup-Key': setupKey } : {}) }, body: JSON.stringify(authForm) })
       const result = await response.json() as { account?: Account; error?: { message?: string } }
       if (!response.ok || !result.account) throw new Error(result.error?.message ?? 'Could not sign in.')
       setAccount(result.account); setSetupRequired(false); setAuthForm({ displayName: '', email: '', password: '' }); setSetupKey('')
@@ -502,34 +554,41 @@ function editRequest(request:typeof requests[number]) {
     finally { setAuthBusy(false) }
   }
 
-  if (!authReady) return <main className="auth-shell"><section className="auth-card"><div className="brand-mark">S<span>+</span></div><p>Connecting to the local account service...</p></section></main>
-  if (!account) return <main className="auth-shell"><section className="auth-card"><div className="brand-mark">S<span>+</span></div><p className="auth-kicker">STOCKROOM - ADK IMS</p><h1>{setupRequired ? 'Set up your Admin account' : 'Sign in to Stockroom'}</h1><p>{setupRequired ? 'Create the first Admin account for this production database.' : 'Sign in to access ADK IMS inventory.'}</p>{authError && <div className="auth-error" role="alert">{authError}</div>}<form className="auth-form" onSubmit={submitAuth}>{setupRequired && <><label className="field"><span>One-time setup key</span><input type="password" autoComplete="off" required value={setupKey} onChange={e=>setSetupKey(e.target.value)}/></label><label className="field"><span>Display name</span><input autoComplete="name" required maxLength={120} value={authForm.displayName} onChange={e=>setAuthForm({...authForm,displayName:e.target.value})}/></label></>}<label className="field"><span>Email</span><input type="email" autoComplete="email" required maxLength={254} value={authForm.email} onChange={e=>setAuthForm({...authForm,email:e.target.value})}/></label><label className="field"><span>Password {setupRequired && '(6-128 characters)'}</span><input type="password" autoComplete={setupRequired?'new-password':'current-password'} required minLength={setupRequired?6:1} maxLength={128} value={authForm.password} onChange={e=>setAuthForm({...authForm,password:e.target.value})}/></label><button className="button primary auth-submit" disabled={authBusy}>{authBusy?'Please wait...':setupRequired?'Create Admin account':'Sign in'}</button></form><p className="auth-safety">Your setup key is temporary. Never reuse your Admin password elsewhere.</p></section></main>
+  // Keep hooks below unconditional while presenting the auth screen until a
+  // session exists.
+
+  const authScreen = !authReady
+    ? <main className="auth-shell"><section className="auth-card"><div className="brand-mark">S<span>+</span></div><p>{localBypassEnabled ? 'Connecting to local test access...' : 'Connecting to the local account service...'}</p>{authError && <div className="auth-error" role="alert">{authError}</div>}</section></main>
+    : !account
+      ? <main className="auth-shell"><section className="auth-card"><div className="brand-mark">S<span>+</span></div><p className="auth-kicker">STOCKROOM - ADK IMS</p><h1>{setupRequired ? 'Set up your Admin account' : 'Sign in to Stockroom'}</h1><p>{setupRequired ? 'Create the first Admin account for this production database.' : 'Sign in to access ADK IMS inventory.'}</p>{authError && <div className="auth-error" role="alert">{authError}</div>}<form className="auth-form" onSubmit={submitAuth}>{setupRequired && <><label className="field"><span>One-time setup key</span><input type="password" autoComplete="off" required value={setupKey} onChange={e=>setSetupKey(e.target.value)}/></label><label className="field"><span>Display name</span><input autoComplete="name" required maxLength={120} value={authForm.displayName} onChange={e=>setAuthForm({...authForm,displayName:e.target.value})}/></label></>}<label className="field"><span>Email</span><input type="email" autoComplete="email" required maxLength={254} value={authForm.email} onChange={e=>setAuthForm({...authForm,email:e.target.value})}/></label><label className="field"><span>Password {setupRequired && '(6-128 characters)'}</span><input type="password" autoComplete={setupRequired?'new-password':'current-password'} required minLength={setupRequired?6:1} maxLength={128} value={authForm.password} onChange={e=>setAuthForm({...authForm,password:e.target.value})}/></label><button className="button primary auth-submit" disabled={authBusy}>{authBusy?'Please wait...':setupRequired?'Create Admin account':'Sign in'}</button></form><p className="auth-safety">Your setup key is temporary. Never reuse your Admin password elsewhere.</p></section></main>
+      : null
 
   const lowStock = totals.filter((item) => item.quantity <= item.minimum)
   const expiryCutoff = new Date(new Date(`${today()}T12:00:00Z`).getTime() + 86400000 * Number(days)).toISOString().slice(0, 10)
-  const expiring = data.batches.filter((batch) => batch.quantity > 0 && batch.expiry && batch.expiry <= expiryCutoff).sort((a, b) => a.expiry.localeCompare(b.expiry))
-  const expiringSoonCount = data.batches.filter(batch => batch.quantity > 0 && batch.expiry >= today() && batch.expiry <= expiryCutoff).length
+  const expiring = data.batches.filter((batch) => batch.quantity > 0 && batch.expiry && batch.expiry >= today() && batch.expiry <= expiryCutoff).sort((a, b) => a.expiry.localeCompare(b.expiry))
+  const expiringSoonCount = expiring.length
   const expiredCount = data.batches.filter(batch => batch.quantity > 0 && batch.expiry && batch.expiry < today()).length
   const disposedByBatch = new Map<number, number>()
   for (const disposal of disposals) disposedByBatch.set(disposal.batchDbId, (disposedByBatch.get(disposal.batchDbId) ?? 0) + disposal.quantity)
   const filteredExpiredBatches = data.batches.filter(batch => {
     const isExpired = Boolean(batch.expiry && batch.expiry < today())
-    return expiredFilter === 'ACTIVE' ? batch.quantity > 0 && !isExpired
+    return expiredFilter === 'EXPIRING' ? batch.quantity > 0 && Boolean(batch.expiry) && batch.expiry >= today() && batch.expiry <= expiryCutoff
+      : expiredFilter === 'ACTIVE' ? batch.quantity > 0 && !isExpired
       : expiredFilter === 'EXPIRED' ? isExpired && batch.quantity > 0 && !disposedByBatch.has(batch.id)
       : disposedByBatch.has(batch.id)
   }).filter(batch => {
-    const product = data.products.find(item => item.id === batch.productId)
+    const product = getProduct(batch.productId)
     return `${product?.name ?? ''} ${product?.brand ?? ''} ${batch.batchId} ${batch.expiry}`.toLocaleLowerCase().includes(expiredQuery.toLocaleLowerCase())
   }).sort((a, b) => a.expiry.localeCompare(b.expiry) || a.id - b.id)
-  const getProduct = (id: number) => data.products.find((product) => product.id === id)
   const issuePreviewOffsets = new Map<number, number>()
   const receiptPreviewItems = receiptItems.map(item => ({ item, product: getProduct(Number(item.productId)) }))
   const issuePreviewItems = issueItems.map(item => {
     const product = getProduct(Number(item.productId))
-    const datedBatches = data.batches
-      .filter(batch => batch.productId === Number(item.productId) && batch.quantity > 0 && batch.expiry && batch.expiry >= today())
+    const productBatches = getProductBatches(Number(item.productId))
+    const datedBatches = productBatches
+      .filter(batch => batch.quantity > 0 && batch.expiry && batch.expiry >= today())
       .sort((a, b) => a.expiry.localeCompare(b.expiry) || a.id - b.id)
-    const openingBatches = data.batches.filter(batch => batch.productId === Number(item.productId) && batch.quantity > 0 && !batch.expiry).sort((a,b)=>a.id-b.id)
+    const openingBatches = productBatches.filter(batch => batch.quantity > 0 && !batch.expiry).sort((a,b)=>a.id-b.id)
     const eligibleBatches = [...datedBatches,...openingBatches]
     const productId = Number(item.productId)
     const start = issuePreviewOffsets.get(productId) ?? 0
@@ -546,6 +605,20 @@ function editRequest(request:typeof requests[number]) {
   })
   const uniqueSuggestions = (values: string[]) => [...new Map(values.map(value => [value.trim().toLocaleLowerCase(), value.trim()])).values()].filter(Boolean).sort((a,b)=>a.localeCompare(b))
   const storeLocationSuggestions = uniqueSuggestions(data.products.map(product=>product.storeLocation))
+  const locationRecordCounts = (() => {
+    const counts = new Map<string, number>()
+    for (const product of data.products) {
+      const location = product.storeLocation.trim()
+      const key = location.toLocaleLowerCase()
+      if (key) counts.set(key, (counts.get(key) ?? 0) + 1)
+    }
+    return storeLocationSuggestions.map(location => ({ location, count: counts.get(location.toLocaleLowerCase()) ?? 0 }))
+  })()
+  const selectedLocationProducts = locationInventoryDialog ? data.products.filter(product=>product.storeLocation.trim().toLocaleLowerCase()===locationInventoryDialog.location.toLocaleLowerCase()).sort((a,b)=>a.code.localeCompare(b.code)) : []
+  const locationItems = locationInventoryDialog ? selectedLocationProducts.map(product=>{
+    const expired=getProductBatches(product.id).filter(batch=>batch.quantity>0&&batch.expiry&&batch.expiry<today()).reduce((sum,batch)=>sum+batch.quantity,0)
+    return {...product,expired,available:Math.max(0,product.quantity-expired)}
+  }) : []
   const unitSuggestions = uniqueSuggestions(data.products.map(product=>product.unit))
   const brandSuggestions = uniqueSuggestions(data.products.map(product=>product.brand))
   const receivedFromSuggestions = uniqueSuggestions(data.movements.filter(movement=>movement.type==='RECEIVED').map(movement=>movement.party))
@@ -554,10 +627,10 @@ function editRequest(request:typeof requests[number]) {
   const visibleProducts = productStatusFilter === 'LOW_STOCK'
     ? filteredProducts.filter(item => item.quantity <= item.minimum)
     : filteredProducts
-  const filteredMovements = [...data.movements].filter((row) => { const item = getProduct(row.productId); return `${item?.code} ${item?.name} ${row.party} ${row.batchId}`.toLowerCase().includes(filter.toLowerCase()) }).sort((a, b) => b.id - a.id)
+  const filteredMovements = data.movements.filter((row) => { const item = getProduct(row.productId); return `${item?.code} ${item?.name} ${row.party} ${row.batchId}`.toLowerCase().includes(filter.toLowerCase()) }).sort((a, b) => b.id - a.id)
 
   async function archiveItem(item:Product) {
-    const response=await fetch('/api/items/'+item.id+'/archive',{method:'PATCH'})
+    const response=await apiFetch('/api/items/'+item.id+'/archive',{method:'PATCH'})
     const result=await response.json() as {error?:{message?:string}}
     if(!response.ok)throw new Error(result.error?.message??'Could not archive item.')
     await loadInventory()
@@ -566,10 +639,80 @@ function editRequest(request:typeof requests[number]) {
 
   function startItemEdit(item: Product) {
     setEditingItemId(item.id)
-    setItemForm({ code:item.code, name:item.name, unit:item.unit, brand:item.brand==='—'?'':item.brand, minimum:String(item.minimum), storeLocation:item.storeLocation, openingBalance:'0' })
+    setItemForm({ code:item.code, name:item.name, unit:item.unit, brand:item.brand, minimum:String(item.minimum), storeLocation:item.storeLocation, openingBalance:String(item.openingBalance) })
     setItemCodeStatus('idle')
-    document.getElementById('new-item')?.scrollIntoView({ behavior:'smooth' })
+    openItemDialog()
   }
+
+  function openItemDialog() {
+    itemDialogReturnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    setItemDialogOpen(true)
+  }
+
+  function closeItemDialog() {
+    if (submitting.item) return
+    setItemDialogOpen(false)
+    setEditingItemId(null)
+    setItemCodeStatus('idle')
+    setItemForm({code:'',name:'',unit:'',brand:'',minimum:'0',storeLocation:'',openingBalance:'0'})
+  }
+  useEffect(() => { closeItemDialogRef.current = closeItemDialog })
+
+  useEffect(() => {
+    if (!locationInventoryOpen) return
+    const previousOverflow = document.body.style.overflow
+    const app = document.querySelector<HTMLElement>('.app-shell')
+    const portal = locationInventoryDialogRef.current?.parentElement
+    const wasInert = app?.inert ?? false
+    const portalWasInert = portal?.inert ?? false
+    if (app) app.inert = true
+    if (portal) portal.inert = false
+    document.body.style.overflow = 'hidden'
+    locationInventoryCloseRef.current?.focus()
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') { event.preventDefault(); setLocationInventoryDialog(null); return }
+      if (event.key !== 'Tab') return
+      const focusable = locationInventoryDialogRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled), select:not(:disabled), [tabindex]:not([tabindex="-1"])')
+      if (!focusable?.length) { event.preventDefault(); locationInventoryDialogRef.current?.focus(); return }
+      const first = focusable[0], last = focusable[focusable.length - 1]
+      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus() }
+      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus() }
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('keydown', onKeyDown)
+      if (app) app.inert = wasInert
+      if (portal) portal.inert = portalWasInert
+      document.body.style.overflow = previousOverflow
+      locationInventoryReturnFocus.current?.focus()
+    }
+  }, [locationInventoryOpen])
+
+  useEffect(() => {
+    if (!itemDialogOpen) return
+      const previousOverflow = document.body.style.overflow
+      const shell = document.querySelector<HTMLElement>('.app-shell')
+      const wasInert = shell?.inert ?? false
+      if (shell) shell.inert = true
+      document.body.style.overflow = 'hidden'
+      itemDialogCloseRef.current?.focus()
+      function onKeyDown(event: KeyboardEvent) {
+        if (event.key === 'Escape') { event.preventDefault(); closeItemDialogRef.current(); return }
+        if (event.key !== 'Tab') return
+        const focusable = itemDialogRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])')
+        if (!focusable?.length) { event.preventDefault(); itemDialogRef.current?.focus(); return }
+        const first = focusable[0], last = focusable[focusable.length - 1]
+        if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus() }
+        else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus() }
+      }
+      document.addEventListener('keydown', onKeyDown)
+      return () => {
+        document.removeEventListener('keydown', onKeyDown)
+        if (shell) shell.inert = wasInert
+        document.body.style.overflow = previousOverflow
+        itemDialogReturnFocus.current?.focus()
+      }
+  }, [itemDialogOpen, submitting.item])
 
   function openProductResults(status: 'LOW_STOCK' | null) {
     setProductStatusFilter(status)
@@ -585,6 +728,52 @@ function editRequest(request:typeof requests[number]) {
   function openMovement(row: Movement) {
     const product = getProduct(row.productId)
     if (product) openProduct(product)
+  }
+
+  function analyzeBulkEntry(text:string, kind:'ISSUE'|'RECEIPT'):BulkEntryRow[] {
+    const lines=text.split(/\r?\n/).map(line=>line.trim()).filter(Boolean)
+    if(!lines.length)return []
+    const analyzed=lines.map(source=>{
+      const datedMatch=source.match(/^(.+?)\s+-\s+(\d+)\s+-\s+(.+)$/)
+      const simpleMatch=source.match(/^(.*?)\s+(\S+)\s*$/)
+      if(kind==='ISSUE'&&datedMatch)return{source,productId:'',quantity:datedMatch[2],suggestionId:'',error:'Expiry dates are only used for stock receipts.'}
+      const match=kind==='RECEIPT'&&datedMatch?datedMatch:simpleMatch
+      if(!match)return{source,productId:'',quantity:'',suggestionId:'',error:kind==='RECEIPT'?'Use ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã¢â‚¬Å“item - quantity - expiry dateÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â, for example Hotdog - 5 - 12.12.28, or ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã¢â‚¬Å“item quantityÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â.':'Use ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã¢â‚¬Å“item name quantityÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â, for example Hotdog 5.'}
+      const rawName=match[1].trim(),rawQuantity=match[2].trim()
+      const expiry=kind==='RECEIPT'&&datedMatch?parseBulkExpiry(datedMatch[3]):''
+      if(kind==='RECEIPT'&&datedMatch&&!expiry)return{source,productId:'',quantity:rawQuantity,expiry:'',suggestionId:'',error:'Enter a valid expiry date in MM.DD.YY format, such as 12.12.28.'}
+      const productName=rawName.trim()
+      if(!/^\d+$/.test(rawQuantity)||!Number.isSafeInteger(Number(rawQuantity))||Number(rawQuantity)<1)return{source,productId:'',quantity:rawQuantity,expiry:expiry||'',suggestionId:'',error:'Quantity must be a positive whole number.'}
+      const normalized=normalizeItemName(productName)
+      const exact=data.products.find(product=>normalizeItemName(product.name)===normalized||normalizeItemName(product.code)===normalized)
+      const matches=data.products.map(product=>({product,distance:Math.min(itemNameDistance(productName,product.name),itemNameDistance(productName,product.code))})).sort((a,b)=>a.distance-b.distance||a.product.name.localeCompare(b.product.name))
+      const product=exact
+      if(!product){const suggestion=matches[0]?.distance<=0.5?matches[0].product:undefined;return{source,productId:'',quantity:rawQuantity,expiry:expiry||'',suggestionId:suggestion?String(suggestion.id):'',error:suggestion?`Possible match: ${suggestion.name}. Confirm or choose the correct item.`:'No close inventory item match. Select an item to resolve this line.'}}
+      const eligible=data.batches.filter(batch=>batch.productId===product.id&&batch.quantity>0&&(!batch.expiry||batch.expiry>=today())).reduce((sum,batch)=>sum+batch.quantity,0)
+      const issueError=kind==='ISSUE'&&Number(rawQuantity)>eligible?`Only ${eligible} eligible ${product.unit} currently available.`:''
+      return{source,productId:String(product.id),quantity:rawQuantity,expiry:expiry||'',suggestionId:'',error:issueError}
+    })
+    if(kind!=='ISSUE')return analyzed
+    const requested=new Map<number,number>()
+    return analyzed.map(row=>{
+      if(!row.productId||row.error)return row
+      const productId=Number(row.productId),total=(requested.get(productId)??0)+Number(row.quantity)
+      requested.set(productId,total)
+      const product=getProduct(productId)
+      const available=data.batches.filter(batch=>batch.productId===productId&&batch.quantity>0&&(!batch.expiry||batch.expiry>=today())).reduce((sum,batch)=>sum+batch.quantity,0)
+      return total>available?{...row,error:`Combined issue quantity is ${total}; only ${available} eligible ${product?.unit??'units'} are available.`}:row
+    })
+  }
+
+  function applyBulkRows(rows:BulkEntryRow[],kind:'ISSUE'|'RECEIPT') {
+    const resolved=rows
+    const issueTotals=new Map<number,number>()
+    if(kind==='ISSUE')for(const row of resolved)issueTotals.set(Number(row.productId),(issueTotals.get(Number(row.productId))??0)+Number(row.quantity))
+    const hasIssueShortage=kind==='ISSUE'&&[...issueTotals].some(([productId,quantity])=>{const eligible=data.batches.filter(batch=>batch.productId===productId&&batch.quantity>0&&(!batch.expiry||batch.expiry>=today())).reduce((sum,batch)=>sum+batch.quantity,0);return !getProduct(productId)||quantity>eligible})
+    if(!resolved.length||resolved.some(row=>!row.productId||row.error)||hasIssueShortage){setMessageTone('warning');setMessage('Resolve all unmatched items, confirm suggested matches, and correct any invalid quantities or stock shortages before applying.');return}
+    if(kind==='ISSUE')setIssueItems(resolved.map(row=>({productId:row.productId,quantity:row.quantity})))
+    else setReceiptItems(resolved.map(row=>({productId:row.productId,quantity:row.quantity,expiry:row.expiry??''})))
+    setMessage(`${resolved.length} item ${resolved.length===1?'line':'lines'} added to the form. Review the form and submit to continue.`)
   }
 
   function handleCardKeyDown(event: React.KeyboardEvent<HTMLElement>, activate: () => void) {
@@ -608,7 +797,7 @@ function editRequest(request:typeof requests[number]) {
         setReceiptReview({supplier:data.suppliers.find(s=>s.id===Number(receiveSupplier))?.name??'',receivedFrom:receiveParty,supplierBatch,receivingReference:receiptReference,batches:[],lines:lines.map(line=>{const product=getProduct(line.productId);return{name:product?.name??'Item',code:product?.code??'',unit:product?.unit??'',quantity:line.quantity,expiry:line.expiry?new Intl.DateTimeFormat('en-US',{month:'numeric',day:'numeric',year:'numeric',timeZone:'UTC'}).format(new Date(line.expiry+'T12:00:00Z')):'No expiration date'}})})
         setMessage('Receipt request submitted for Admin review; inventory is unchanged until approval.')
       }
-      else { const response=await fetch('/api/receipts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...payload,date:today(),idempotencyKey:key})});const result=await response.json() as {batches?:string[];error?:{message?:string}};if(!response.ok)throw new Error(result.error?.message??'Receipt could not be saved.')
+      else { const response=await apiFetch('/api/receipts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...payload,date:today(),idempotencyKey:key})});const result=await response.json() as {batches?:string[];error?:{message?:string}};if(!response.ok)throw new Error(result.error?.message??'Receipt could not be saved.')
       setReceiptReview({supplier:data.suppliers.find(s=>s.id===Number(receiveSupplier))?.name??'',receivedFrom:receiveParty,supplierBatch,receivingReference:receiptReference,batches:result.batches??[],lines:lines.map(line=>{const product=getProduct(line.productId);return{name:product?.name??'Item',code:product?.code??'',unit:product?.unit??'',quantity:line.quantity,expiry:line.expiry?new Intl.DateTimeFormat('en-US',{month:'numeric',day:'numeric',year:'numeric',timeZone:'UTC'}).format(new Date(line.expiry+'T12:00:00Z')):'No expiration date'}})})
       setMessage(`Received ${lines.length} item ${lines.length===1?'line':'lines'} into batch ${result.batches?.join(', ')??'new batches'}.`)
       void loadInventory()
@@ -631,7 +820,7 @@ function editRequest(request:typeof requests[number]) {
     try {
       if(account.role==='MEMBER') { await submitRequest('ISSUE',payload,key);setMessage('Issue request submitted for Admin review; inventory is unchanged until approval.') }
       else {
-      const response = await fetch('/api/issues', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...payload, date: today(), idempotencyKey: key }) })
+      const response = await apiFetch('/api/issues', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...payload, date: today(), idempotencyKey: key }) })
       const result = await response.json() as { error?: { message?: string } }
       if (!response.ok) throw new Error(result.error?.message ?? 'Issue could not be saved.')
       await loadInventory()
@@ -655,7 +844,7 @@ function editRequest(request:typeof requests[number]) {
         const nextCode = itemForm.code.trim()
         const duplicateCode = data.products.some(product => product.id !== editingItemId && product.code.trim().toLowerCase() === nextCode.toLowerCase())
         if (duplicateCode) { setItemCodeStatus('duplicate'); setMessageTone('error'); setMessage('That item code is already in use.'); endSubmission('item'); return }
-        const response = await fetch(`/api/items/${editingItemId}`, { method:'PATCH', headers:{'Content-Type':'application/json'}, body:JSON.stringify({code:nextCode,name:itemForm.name,unit:itemForm.unit,brand:itemForm.brand,minimum,storeLocation:itemForm.storeLocation}) })
+        const response = await apiFetch(`/api/items/${editingItemId}`, { method:'PATCH', headers:{'Content-Type':'application/json'}, body:JSON.stringify({code:nextCode,name:itemForm.name,unit:itemForm.unit,brand:itemForm.brand,minimum,storeLocation:itemForm.storeLocation}) })
         const result = await response.json() as {error?:{message?:string;code?:string}}
         if (!response.ok) {
           if (result.error?.code === 'DUPLICATE_ITEM_CODE') setItemCodeStatus('duplicate')
@@ -665,6 +854,7 @@ function editRequest(request:typeof requests[number]) {
         setEditingItemId(null)
         setItemForm({code:'',name:'',unit:'',brand:'',minimum:'0',storeLocation:'',openingBalance:'0'})
         setItemCodeStatus('idle')
+        setItemDialogOpen(false)
         setMessage('Item details updated.')
       } catch (error) { setMessageTone('error'); setMessage(error instanceof Error ? error.message : 'Could not update item.') }
       finally { endSubmission('item') }
@@ -679,11 +869,11 @@ function editRequest(request:typeof requests[number]) {
     const payload={code:itemForm.code,name:itemForm.name,unit:itemForm.unit,brand:itemForm.brand,minimum,storeLocation:itemForm.storeLocation,openingBalance}
     const key=submissionKey('item',payload)
     try {
-      if(account.role==='MEMBER') { await submitRequest('ITEM',payload,key);completeSubmission('item');setItemForm({code:'',name:'',unit:'',brand:'',minimum:'0',storeLocation:'',openingBalance:'0'});setMessage('Item request submitted for Admin review; it will appear in the catalogue only after approval.');return }
-      const response = await fetch('/api/items', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({...payload,idempotencyKey:key}) })
+      if(account.role==='MEMBER') { await submitRequest('ITEM',payload,key);completeSubmission('item');setItemForm({code:'',name:'',unit:'',brand:'',minimum:'0',storeLocation:'',openingBalance:'0'});setItemDialogOpen(false);setMessage('Item request submitted for Admin review; it will appear in the catalogue only after approval.');return }
+      const response = await apiFetch('/api/items', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({...payload,idempotencyKey:key}) })
       const result = await response.json() as { error?:{message?:string;code?:string} }
       if(!response.ok)throw new Error(result.error?.message??'Could not save this item.')
-      await loadInventory(); completeSubmission('item');setItemForm({ code:'',name:'',unit:'',brand:'',minimum:'0',storeLocation:'',openingBalance:'0' }); setMessage('Item saved in the local D1 database.')
+      await loadInventory(); completeSubmission('item');setItemForm({ code:'',name:'',unit:'',brand:'',minimum:'0',storeLocation:'',openingBalance:'0' }); setItemDialogOpen(false);setMessage('Item saved in the local D1 database.')
     } catch(error){setMessage(error instanceof Error?error.message:'Could not save item.')}
     finally { endSubmission('item') }
   }
@@ -697,16 +887,11 @@ function editRequest(request:typeof requests[number]) {
     const payload={...supplierForm,name}
     const key=submissionKey('supplier',payload)
     try {
-      const response = await fetch('/api/suppliers', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...payload, idempotencyKey: key }) })
+      const response = await apiFetch('/api/suppliers', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...payload, idempotencyKey: key }) })
       const result = await response.json() as { error?: { message?: string } }
       if (!response.ok) throw new Error(result.error?.message ?? 'Could not save supplier.')
-      if(account.role==='MEMBER'){
-        await loadRequests()
-        setMessage('Supplier request submitted for Admin review; it will appear in the directory after approval.')
-      }else{
-        await loadInventory()
-        setMessage('Supplier saved in the local D1 database.')
-      }
+      await loadInventory()
+      setMessage('Supplier saved in the local D1 database.')
       completeSubmission('supplier')
       setSupplierForm({ name: '', contactPerson: '', contactNumber: '' })
     } catch (error) { setMessage(error instanceof Error ? error.message : 'Could not save supplier.') }
@@ -714,7 +899,7 @@ function editRequest(request:typeof requests[number]) {
   }
 
   async function loadMembers() {
-    const response=await fetch('/api/auth/members')
+    const response=await apiFetch('/api/auth/members')
     const result=await response.json() as {members?:typeof members;error?:{message?:string}}
     if(!response.ok)throw new Error(result.error?.message??'Could not load Member accounts.')
     setMembers(result.members??[])
@@ -723,7 +908,7 @@ function editRequest(request:typeof requests[number]) {
   async function createMember(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();setMemberBusy(true)
     try {
-      const response=await fetch('/api/auth/members',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(memberForm)})
+      const response=await apiFetch('/api/auth/members',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(memberForm)})
       const result=await response.json() as {member?:{displayName:string};error?:{message?:string}}
       if(!response.ok||!result.member)throw new Error(result.error?.message??'Could not create Member account.')
       await loadMembers();setMemberForm({displayName:'',email:'',password:''});setMessage(`Member account created for ${result.member.displayName}. They can sign in to the shared local database.`)
@@ -735,7 +920,7 @@ function editRequest(request:typeof requests[number]) {
     setConfirmation({title:'Archive Member account?',message:`Archive ${member.displayName}? They will be signed out and unable to sign in.`,confirmLabel:'Archive account',onConfirm:async()=>{
       setConfirmation(null)
       try {
-        const response=await fetch(`/api/auth/members/${member.id}/archive`,{method:'POST'})
+        const response=await apiFetch(`/api/auth/members/${member.id}/archive`,{method:'POST'})
         const result=await response.json() as {error?:{message?:string}}
         if(!response.ok)throw new Error(result.error?.message??'Could not archive Member.')
         await loadMembers();setMessage(`${member.displayName} was archived and signed out.`)
@@ -744,14 +929,14 @@ function editRequest(request:typeof requests[number]) {
   }
 
   async function loadAuditEvents() {
-    const response=await fetch('/api/audit-events?limit=100')
+    const response=await apiFetch('/api/audit-events?limit=100')
     const result=await response.json() as {events?:typeof auditEvents;error?:{message?:string}}
     if(!response.ok)throw new Error(result.error?.message??'Could not load trail logs.')
     setAuditEvents(result.events??[])
   }
 
   async function loadDisposals() {
-    const response=await fetch('/api/disposals')
+    const response=await apiFetch('/api/disposals')
     const result=await response.json() as {disposals?:typeof disposals;error?:{message?:string}}
     if(!response.ok)throw new Error(result.error?.message??'Could not load disposal history.')
     setDisposals(result.disposals??[])
@@ -759,6 +944,16 @@ function editRequest(request:typeof requests[number]) {
 
   async function openExpiredItems() {
     setView('expired')
+    setExpiredFilter('EXPIRED')
+    setExpiredQuery('')
+    setSelectedExpiredBatch(null)
+    try { await loadDisposals() }
+    catch(error) { setMessage(error instanceof Error?error.message:'Could not load disposal history.') }
+  }
+
+  async function openExpiringItems() {
+    setView('expired')
+    setExpiredFilter('EXPIRING')
     setExpiredQuery('')
     setSelectedExpiredBatch(null)
     try { await loadDisposals() }
@@ -785,7 +980,7 @@ function editRequest(request:typeof requests[number]) {
       setConfirmation(null)
       setDisposalBusy(true)
       try {
-        const response=await fetch('/api/disposals',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({batchId:batch.id,quantity,reason:disposalForm.reason.toUpperCase().replaceAll(' ','_'),notes:disposalForm.notes,disposalDate:disposalForm.date,idempotencyKey:crypto.randomUUID()})})
+        const response=await apiFetch('/api/disposals',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({batchId:batch.id,quantity,reason:disposalForm.reason.toUpperCase().replaceAll(' ','_'),notes:disposalForm.notes,disposalDate:disposalForm.date,idempotencyKey:crypto.randomUUID()})})
       const result=await response.json() as {error?:{message?:string}}
       if(!response.ok)throw new Error(result.error?.message??'Could not record disposal.')
       await Promise.all([loadInventory(),loadDisposals()])
@@ -810,7 +1005,8 @@ function editRequest(request:typeof requests[number]) {
   function printReport(popup:Window, title:string, subtitle:string, headers:string[], rows:string[][], extra='', options:{portrait?:boolean;checklist?:boolean}={}) {
     const escape=(value:string)=>value.replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]??char))
     const tableRows=rows.map(row=>`<tr>${row.map(value=>`<td>${escape(value)}</td>`).join('')}</tr>`).join('')
-    const html=`<!doctype html><html><head><meta charset="utf-8"><title>${escape(title)}</title><style>@page{size:A4 ${options.portrait?'portrait':'landscape'};margin:12mm 13mm}*{box-sizing:border-box}body{font:11px Arial,sans-serif;color:#172033;margin:0}h1{font-size:20px;letter-spacing:.6px;margin:0 0 3px;color:#1f4e8c}.brand-subtitle{margin:2px 0 0;color:#52647a;font-size:11px}.brandbar{display:flex;align-items:center;gap:14px;border-bottom:3px solid #1f4e8c;padding:0 0 10px;margin-bottom:11px}.brandbar img{width:66px;height:auto;object-fit:contain}.brand-copy{flex:1}.brand-copy small{color:#52647a;font-weight:700;letter-spacing:1.2px}.meta{display:flex;gap:18px;margin:14px 0}.line{flex:1;min-width:0;border-bottom:1px solid #64748b;padding:0 0 7px}.meta b{color:#1f4e8c}.checklist{width:100%;border-collapse:collapse;table-layout:fixed}.checklist th,.checklist td{border:1px solid #64748b;padding:8px 7px;text-align:left;overflow-wrap:anywhere}.checklist th{background:#1f4e8c;color:#fff;font-size:9px;letter-spacing:.35px}.checklist td{height:32px}.checklist tbody tr:nth-child(even){background:#f4f7fb}.checkcell{text-align:center!important;font-size:16px}.notes{min-height:42px;margin-top:16px;padding:8px;border:1px solid #64748b;background:#f4f7fb}.signatures{display:flex;justify-content:space-between;gap:36px;margin-top:28px}.signature{width:46%;padding:32px 4px 7px;border-bottom:1px solid #334155;text-align:center;font-weight:700;color:#1f4e8c}@media print{*{-webkit-print-color-adjust:exact;print-color-adjust:exact}}</style></head><body><div class="brandbar"><img src="${location.origin}/report/checklist-logo.png" alt="Checklist logo"><div class="brand-copy"><small>INVENTORY CONTROL</small><h1>${escape(title)}</h1><p class="brand-subtitle">${escape(subtitle)}</p></div></div>${extra}<table class="checklist"><thead><tr>${headers.map(header=>`<th>${escape(header)}</th>`).join('')}</tr></thead><tbody>${tableRows}</tbody></table></body></html>`
+    const checklist=options.checklist?'<style>@page{size:A4 portrait;margin:0}body{width:540px;min-height:780px;margin:0 auto;padding:70px 36px 30px;font:10.56px Arial,sans-serif;color:#161616}h1{margin:0;color:#111;font:bold 18px Aptos,Arial,sans-serif;letter-spacing:0}.brandbar{height:76px;margin:0;border:0;padding:0;display:grid;place-items:center;position:relative}.brandbar img{position:absolute;left:0;top:0;width:70px;height:55px;object-fit:contain}.brand-copy{position:absolute;left:105px;top:30px;width:270px;text-align:center}.brand-copy small{display:none}.brand-subtitle{margin:0;color:#111;font:17px Calibri,Arial,sans-serif}.meta{height:40px;margin:13px 0 10px;display:flex;flex-direction:row-reverse;justify-content:space-between;align-items:center;gap:18px}.meta .line{flex:none;min-width:0;padding:0;border:0;color:#111;font:12px Calibri,Arial,sans-serif;white-space:nowrap}.meta .line:first-child{max-width:55%;overflow:hidden;text-overflow:ellipsis}.meta .line b{font-weight:400;color:#111}.checklist{width:100%;border-collapse:collapse;table-layout:fixed}.checklist th,.checklist td{height:auto;padding:7px 4px;border:0;text-align:left;overflow-wrap:anywhere}.checklist th{height:29px;border-top:1px solid #161616;border-bottom:1px solid #161616;background:#fff!important;color:#111;font:12px Calibri,Arial,sans-serif;letter-spacing:0}.checklist td{min-height:29px;padding-top:8px;padding-bottom:8px;color:#111;font:10.56px Arial,sans-serif}.checklist td:nth-child(1){width:21%;font-weight:bold}.checklist td:nth-child(2){width:37%}.checklist td:nth-child(3),.checklist td:nth-child(4){width:21%;text-align:left}.checklist tbody tr{break-inside:avoid}.checklist tbody tr:nth-child(even){background:#fff}@media print{*{-webkit-print-color-adjust:exact;print-color-adjust:exact}body{margin:0}}</style>':''
+    const html=`<!doctype html><html><head><meta charset="utf-8"><title>${escape(title)}</title><style>@page{size:A4 ${options.portrait?'portrait':'landscape'};margin:12mm 13mm}*{box-sizing:border-box}body{font:11px Arial,sans-serif;color:#172033;margin:0}h1{font-size:20px;letter-spacing:.6px;margin:0 0 3px;color:#1f4e8c}.brand-subtitle{margin:2px 0 0;color:#52647a;font-size:11px}.brandbar{display:flex;align-items:center;gap:14px;border-bottom:3px solid #1f4e8c;padding:0 0 10px;margin-bottom:11px}.brandbar img{width:66px;height:auto;object-fit:contain}.brand-copy{flex:1}.brand-copy small{color:#52647a;font-weight:700;letter-spacing:1.2px}.meta{display:flex;gap:18px;margin:14px 0}.line{flex:1;min-width:0;border-bottom:1px solid #64748b;padding:0 0 7px}.meta b{color:#1f4e8c}.checklist{width:100%;border-collapse:collapse;table-layout:fixed}.checklist th,.checklist td{border:1px solid #64748b;padding:8px 7px;text-align:left;overflow-wrap:anywhere}.checklist th{background:#1f4e8c;color:#fff;font-size:9px;letter-spacing:.35px}.checklist td{height:32px}.checklist tbody tr:nth-child(even){background:#f4f7fb}.checkcell{text-align:center!important;font-size:16px}.notes{min-height:42px;margin-top:16px;padding:8px;border:1px solid #64748b;background:#f4f7fb}.signatures{display:flex;justify-content:space-between;gap:36px;margin-top:28px}.signature{width:46%;padding:32px 4px 7px;border-bottom:1px solid #334155;text-align:center;font-weight:700;color:#1f4e8c}${checklist}</style></head><body><div class="brandbar"><img src="${location.origin}/report/checklist-logo.png" alt="Checklist logo"><div class="brand-copy"><small>INVENTORY CONTROL</small><h1>${escape(title)}</h1><p class="brand-subtitle">${escape(subtitle)}</p></div></div>${extra}<table class="checklist"><thead><tr>${headers.map(header=>`<th>${escape(header)}</th>`).join('')}</tr></thead><tbody>${tableRows}</tbody></table></body></html>`
     popup.document.write(html);popup.document.close();popup.focus();let printed=false;const print=()=>{if(!printed&&!popup.closed){printed=true;popup.print()}};popup.onload=print;window.setTimeout(print,500)
   }
 
@@ -819,48 +1015,72 @@ function editRequest(request:typeof requests[number]) {
     setReportBusy(true)
     const popup=window.open('about:blank','_blank')
     if(!popup){setReportBusy(false);setMessage('Allow pop-ups to print or save this report as PDF.');return}
-    popup.document.write('<p style="font:14px Arial;padding:24px">Preparing report…</p>')
+    popup.document.write('<p style="font:14px Arial;padding:24px">Preparing reportÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â¦</p>')
     try{
       const location=reportDialog.location
       const locationLabel=location||'Unassigned / No location'
       const month=today().slice(0,7)
       const dateLabel=fmtDate(today())
       if(reportDialog.type==='PHYSICAL_COUNT'){
-      const rows=data.products.filter(product=>reportDialog.location?product.storeLocation.trim()===location:!product.storeLocation.trim()).sort((a,b)=>a.code.localeCompare(b.code)).map(product=>[product.code,product.name,`${product.quantity} ${product.unit}`,'','',''])
-        printReport(popup,'INVENTORY AUDIT CHECKLIST', 'Physical count vs. system record', ['ITEM CODE','ITEM NAME','ITEM ON HAND','CURRENT ITEM ON HAND','CHECK'],rows.map(row=>[...row.slice(0,4),'☐']),`<div class="meta"><div class="line"><b>Date:</b> ${dateLabel}</div><div class="line"><b>Store / Location:</b> ${locationLabel}</div><div class="line"><b>Auditor:</b></div></div><div class="notes"><b>Remarks / Notes:</b></div><div class="signatures"><div class="signature">Audited by (Signature)</div><div class="signature">Verified by (Signature)</div></div>`,{portrait:true,checklist:true})
+        const rows=data.products.filter(product=>reportDialog.location?product.storeLocation.trim()===location:!product.storeLocation.trim()).sort((a,b)=>a.code.localeCompare(b.code)).map(product=>{
+          const expired=data.batches.filter(batch=>batch.productId===product.id&&batch.quantity>0&&batch.expiry&&batch.expiry<today()).reduce((sum,batch)=>sum+batch.quantity,0)
+          return[product.code,product.name,`${Math.max(0,product.quantity-expired)} ${product.unit}`,expired?`${expired} ${product.unit}`:'']
+        })
+        printReport(popup,'INVENTORY AUDIT CHECKLIST', 'System Record', ['ITEM CODE','ITEM NAME','AVAILABLE','EXPIRED'],rows,`<div class="meta"><div class="line"><b>Date:</b> ${dateLabel}</div><div class="line"><b>Store / Location:</b> ${locationLabel}</div></div>`,{portrait:true,checklist:true})
       }else{
-        const response=await fetch(`/api/reports/stock-issued?month=${encodeURIComponent(month)}&location=${encodeURIComponent(location)}`)
+        const response=await apiFetch(`/api/reports/stock-issued?month=${encodeURIComponent(month)}&location=${encodeURIComponent(location)}`)
         const result=await response.json() as {items?:{itemCode:string;itemName:string;unit:string;brand:string;quantityIssued:number}[];error?:{message?:string}}
         if(!response.ok)throw new Error(result.error?.message??'Could not load Stock Issued totals.')
         const items=result.items??[]
-        printReport(popup,'STOCK ISSUED REPORT', `Monthly issued quantities · ${month} · ${locationLabel}`, ['ITEM CODE','ITEM NAME','UNIT','BRAND','TOTAL ISSUED'],items.map(item=>[item.itemCode,item.itemName,item.unit,item.brand,String(item.quantityIssued)]),`<div class="meta"><div class="line">Month: ${month}</div><div class="line">Store / Location: ${locationLabel}</div><div class="line">Generated: ${dateLabel}</div></div>`)
+        printReport(popup,'STOCK ISSUED REPORT', `Monthly issued quantities ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· ${month} ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· ${locationLabel}`, ['ITEM CODE','ITEM NAME','UNIT','BRAND','TOTAL ISSUED'],items.map(item=>[item.itemCode,item.itemName,item.unit,item.brand,String(item.quantityIssued)]),`<div class="meta"><div class="line">Month: ${month}</div><div class="line">Store / Location: ${locationLabel}</div><div class="line">Generated: ${dateLabel}</div></div>`)
       }
       setReportDialog(null)
     }catch(error){popup.close();setMessage(error instanceof Error?error.message:'Could not generate report.')}
     finally{setReportBusy(false)}
   }
 
-  return <div className="app-shell">
+  function openLocationInventory(location:string) {
+    locationInventoryReturnFocus.current=document.activeElement instanceof HTMLElement?document.activeElement:null
+    setLocationInventoryDialog({location:location||locationRecordCounts[0]?.location||''})
+  }
+
+  function printLocationInventory() {
+    if(!locationInventoryDialog)return
+    const popup=window.open('about:blank','_blank')
+    if(!popup){setMessage('Allow pop-ups to print or save this checklist as PDF.');return}
+    const {location}=locationInventoryDialog
+    const locationProducts=data.products.filter(product=>product.storeLocation.trim().toLocaleLowerCase()===location.toLocaleLowerCase()).sort((a,b)=>a.code.localeCompare(b.code))
+    const rows=locationProducts.map(product=>{
+      const expired=getProductBatches(product.id).filter(batch=>batch.quantity>0&&batch.expiry&&batch.expiry<today()).reduce((sum,batch)=>sum+batch.quantity,0)
+      return[product.code,product.name,`${Math.max(0,product.quantity-expired)} ${product.unit}`,expired?`${expired} ${product.unit}`:'']
+    })
+    const extra=`<div class="meta"><div class="line"><b>Date:</b> ${fmtDate(today())}</div><div class="line"><b>Store / Location:</b> ${location}</div></div>`
+    printReport(popup,'INVENTORY AUDIT CHECKLIST','System Record',['ITEM CODE','ITEM NAME','AVAILABLE','EXPIRED'],rows,extra,{portrait:true,checklist:true})
+  }
+
+  return <>{!authReady || !account ? authScreen : <div className="app-shell">
     <aside id="workspace-navigation-drawer" className={`sidebar ${mobileMenuOpen ? 'mobile-menu-open' : ''}`}>
       <div className="drawer-header"><div className="brand"><div className="brand-mark">S<span>+</span></div><div className="brand-copy"><strong>Stockroom <span className="brand-version">{__APP_VERSION__}</span></strong><small>INVENTORY CONTROL</small><span className="brand-credit">Developed by Jim Justin Poso</span></div></div><button type="button" className="drawer-close" aria-label="Close navigation menu" onClick={()=>setMobileMenuOpen(false)}><Icon name="close" size={18}/></button></div>
       <div className="workspace-label">WORKSPACE</div>
-      <nav id="workspace-navigation" aria-label="Main navigation">{nav.filter(item => account.role === 'ADMIN' || (item.id !== 'access' && item.id !== 'audit')).map((item) => <button key={item.id} className={`nav-item ${view === item.id ? 'active' : ''}`} onClick={() => { setView(item.id); setMobileMenuOpen(false); setFilter(''); if(account.role==='ADMIN'&&item.id==='access')void loadMembers().catch(error=>setMessage(error instanceof Error?error.message:'Could not load Member accounts.'));if(account.role==='ADMIN'&&item.id==='audit')void loadAuditEvents().catch(error=>setMessage(error instanceof Error?error.message:'Could not load trail logs.'));if(item.id==='approvals')void loadRequests().catch(error=>setMessage(error instanceof Error?error.message:'Could not load requests.')) }}><Icon className="nav-icon" name={item.icon} size={19}/>{item.label}{item.id === 'approvals' && account.role === 'ADMIN' && pendingRequestCount > 0 && <span className="nav-count" aria-label={`${pendingRequestCount} pending approvals`}>{pendingRequestCount > 99 ? '99+' : pendingRequestCount}</span>}{item.id === 'restock' && <span className="nav-dot"/>}</button>)}</nav>
-      <div className="sidebar-bottom"><div className="environment"><span className="green-dot"/><div><b>Local prototype</b><small>Saved in local D1</small></div></div><div className="profile"><div className="avatar">{account.displayName.slice(0,2).toUpperCase()}</div><div><b>{account.displayName}</b><small>{account.role}</small></div><button className="more" aria-label="Sign out" onClick={async()=>{await fetch('/api/auth/logout',{method:'POST'});setAccount(null);setReady(false)}}><Icon name="logout" size={19}/></button></div></div>
+      <nav id="workspace-navigation" aria-label="Main navigation">{nav.filter(item => account.role === 'ADMIN' || (item.id !== 'access' && item.id !== 'audit' && item.id !== 'reports')).map((item) => <button key={item.id} className={`nav-item ${view === item.id ? 'active' : ''}`} onClick={() => { setView(item.id); setMobileMenuOpen(false); setFilter(''); if(account.role==='ADMIN'&&item.id==='access')void loadMembers().catch(error=>setMessage(error instanceof Error?error.message:'Could not load Member accounts.'));if(account.role==='ADMIN'&&item.id==='audit')void loadAuditEvents().catch(error=>setMessage(error instanceof Error?error.message:'Could not load trail logs.'));if(item.id==='approvals')void loadRequests().catch(error=>setMessage(error instanceof Error?error.message:'Could not load requests.')) }}><Icon className="nav-icon" name={item.icon} size={19}/>{item.label}{item.id === 'approvals' && account.role === 'ADMIN' && pendingRequestCount > 0 && <span className="nav-count" aria-label={`${pendingRequestCount} pending approvals`}>{pendingRequestCount > 99 ? '99+' : pendingRequestCount}</span>}{item.id === 'restock' && <span className="nav-dot"/>}</button>)}</nav>
+      <div className="sidebar-bottom"><div className="environment"><span className="green-dot"/><div><b>Local prototype</b><small>Saved in local D1</small></div></div><div className="profile"><div className="avatar">{account.displayName.slice(0,2).toUpperCase()}</div><div><b>{account.displayName}</b><small>{account.role}</small></div><button className="more" aria-label="Sign out" onClick={async()=>{await apiFetch('/api/auth/logout',{method:'POST'});setAccount(null);setReady(false)}}><Icon name="logout" size={19}/></button></div></div>
     </aside>
     <main className="main-area">
       <header className="topbar"><button type="button" className="mobile-menu-toggle" aria-label="Open navigation menu" aria-expanded={mobileMenuOpen} aria-controls="workspace-navigation-drawer" onClick={()=>setMobileMenuOpen(open=>!open)}><Icon className="mobile-menu-toggle-icon" name="menu" size={19}/>{account.role==='ADMIN'&&pendingRequestCount>0&&<span className="nav-count">{pendingRequestCount>99?'99+':pendingRequestCount}</span>}</button><div className="crumb">Workspace <span>/</span> <b>{pageTitle[view]}</b></div><div className="top-actions"><span className="today-label">{fmtDate(today())}</span><button className="icon-button" aria-label="Notifications"><Icon name="notifications" size={20}/><i/></button><div className="avatar small-avatar">LU</div></div></header>
       {mobileMenuOpen && <button type="button" className="mobile-menu-backdrop" aria-label="Close navigation menu" onClick={()=>setMobileMenuOpen(false)}/>}
       <section className="page-content">
-        <div className="page-heading"><div><div className="eyebrow">INVENTORY MANAGEMENT <span>-</span> STOCKROOM A</div><h1>{pageTitle[view]}</h1><p>{view === 'dashboard' ? 'A clear view of what is on hand, moving, and nearing expiry.' : view === 'items' ? 'Your item master and current available quantities.' : view==='expired'?'Review expired batches and record auditable disposals.':view === 'restock' ? 'Record incoming goods and create a traceable stock batch.' : view === 'issue' ? 'Issue stock using earliest eligible expiry first.' : view==='approvals'?'Review pending requests or check the status of your submissions.':'Review movement history and export inventory data.'}</p></div><div className="heading-actions">{view === 'dashboard' && <button className="button secondary" onClick={() => setView('reports')}><Icon name="external-link" size={15}/>&nbsp; View reports</button>}{view === 'items' && <button className="button primary" onClick={() => document.getElementById('new-item')?.scrollIntoView({ behavior: 'smooth' })}><Icon name="add" size={15}/>&nbsp; Add item</button>}{view === 'restock' && <span className="status-pill"><span className="green-dot"/>Receiving open</span>}{account.role==='ADMIN'&&<button type="button" className="icon-button notification-button" aria-label="Enable desktop notifications for new requests" title="Enable desktop notifications for new requests" onClick={()=>{if('Notification'in window)void Notification.requestPermission();else setMessage('Desktop notifications are not supported in this browser.')}}><Icon name="notifications" size={20}/>{pendingRequestCount>0&&<i/>}</button>}</div></div>
+        <div className="page-heading"><div><div className="eyebrow">INVENTORY MANAGEMENT <span>-</span> STOCKROOM A</div><h1>{pageTitle[view]}</h1><p>{view === 'dashboard' ? (account.role === 'MEMBER' ? 'Your requests, decisions, transactions, and personal activity.' : 'A clear view of what is on hand, moving, and nearing expiry.') : view === 'items' ? 'Your item master and current available quantities.' : view==='expired'?'Review expired batches and record auditable disposals.':view === 'restock' ? 'Record incoming goods and create a traceable stock batch.' : view === 'issue' ? 'Issue stock using earliest eligible expiry first.' : view==='approvals'?'Review pending requests or check the status of your submissions.':'Review movement history and export inventory data.'}</p></div><div className="heading-actions">{view === 'dashboard' && account.role === 'ADMIN' && <button className="button secondary" onClick={() => setView('reports')}><Icon name="external-link" size={15}/>&nbsp; View reports</button>}{view === 'items' && <button className="button primary" onClick={() => { setEditingItemId(null); setItemForm({code:'',name:'',unit:'',brand:'',minimum:'0',storeLocation:'',openingBalance:'0'}); setItemCodeStatus('idle'); openItemDialog() }}><Icon name="add" size={15}/>&nbsp; Add item</button>}{view === 'restock' && <span className="status-pill"><span className="green-dot"/>Receiving open</span>}{account.role==='ADMIN'&&<button type="button" className="icon-button notification-button" aria-label="Enable desktop notifications for new requests" title="Enable desktop notifications for new requests" onClick={()=>{if('Notification'in window)void Notification.requestPermission();else setMessage('Desktop notifications are not supported in this browser.')}}><Icon name="notifications" size={20}/>{pendingRequestCount>0&&<i/>}</button>}</div></div>
         {loading ? <div className="loading"><span className="spinner"/>Loading local inventory...</div> : !ready ? <div className="empty-state"><Icon className="empty-icon" name="database" size={34}/><b>Local database is unavailable</b><p>Initialize the local D1 database, then try again.</p><button className="button secondary" onClick={() => void loadInventory()}>Retry</button></div> : <>
-          {view === 'dashboard' && <>
-            <div className="metric-grid"><article className="metric-card metric-card-clickable" role="link" tabIndex={0} aria-label="View all products" onClick={()=>openProductResults(null)} onKeyDown={event=>handleCardKeyDown(event,()=>openProductResults(null))}><div className="metric-top"><span>Total item types</span><Icon className="metric-icon blue" name="items" size={21}/></div><strong>{data.products.length}</strong><small>Active catalogue items</small><div className="metric-foot blue-text">Stockroom A <Icon name="chevron-right" size={12}/></div></article><article className="metric-card metric-card-clickable" role="link" tabIndex={0} aria-label="View inventory items" onClick={()=>openProductResults(null)} onKeyDown={event=>handleCardKeyDown(event,()=>openProductResults(null))}><div className="metric-top"><span>Units on hand</span><Icon className="metric-icon green" name="box-check" size={21}/></div><strong>{totals.reduce((sum, item) => sum + item.quantity, 0).toLocaleString()}</strong><small>Across {data.batches.filter((batch) => batch.quantity > 0).length} active batches</small><div className="metric-foot green-text">Local item balance <Icon name="external-link" size={12}/></div></article><article className="metric-card metric-card-clickable" role="link" tabIndex={0} aria-label="View low stock items" onClick={()=>openProductResults('LOW_STOCK')} onKeyDown={event=>handleCardKeyDown(event,()=>openProductResults('LOW_STOCK'))}><div className="metric-top"><span>Low stock</span><Icon className="metric-icon amber" name="warning" size={21}/></div><strong>{lowStock.length.toString().padStart(2, '0')}</strong><small>At or below minimum</small><div className="metric-foot amber-text">Needs attention <Icon name="warning" size={12}/></div></article><article className="metric-card metric-card-clickable" role="link" tabIndex={0} aria-label="View expiring inventory" onClick={openExpiredItems} onKeyDown={event=>handleCardKeyDown(event,openExpiredItems)}><div className="metric-top"><span>Expiring soon</span><Icon className="metric-icon red" name="audit" size={21}/></div><strong>{expiring.length.toString().padStart(2, '0')}</strong><small>Within {days} days</small><div className="metric-foot red-text">Review expiry dates <Icon name="chevron-right" size={12}/></div></article><article className="metric-card metric-card-clickable expired-metric-card" role="link" tabIndex={0} aria-label="View expired stock" onClick={openExpiredItems} onKeyDown={event=>handleCardKeyDown(event,openExpiredItems)}><div className="metric-top"><span>Expired Stock</span><Icon className="metric-icon red" name="trash" size={21}/></div><strong>{expiredCount.toString().padStart(2,'0')}</strong><small>Active batches past expiry</small><div className="metric-foot red-text">Review expired batches <Icon name="chevron-right" size={12}/></div></article></div>
-            <section className="panel expiry-panel"><div className="panel-heading"><div><h2>Expiry watch</h2><p>Lots approaching their date</p></div><SearchableSelect ariaLabel="Expiry window" value={days} onChange={setDays} options={[{value:'14',label:'14 days'},{value:'30',label:'30 days'},{value:'60',label:'60 days'},{value:'90',label:'90 days'}]}/></div>{expiring.length ? <div className="expiry-list">{expiring.slice(0, 5).map((batch) => { const product = getProduct(batch.productId); return <div className="expiry-row expiry-row-clickable" key={batch.id} role="link" tabIndex={0} aria-label={`View ${product?.name ?? 'item'} batch ${batch.batchId}`} onClick={()=>{setSelectedExpiredBatch(batch)}} onKeyDown={event=>handleCardKeyDown(event,()=>setSelectedExpiredBatch(batch))}><Icon className="expiry-symbol" name="audit" size={20}/><div className="expiry-info"><b>{product?.name}</b><small>{batch.batchId} - {batch.quantity} {product?.unit}</small></div><span className={`expiry-date ${batch.expiry < today() ? 'expired' : ''}`}>{fmtDate(batch.expiry)}</span></div> })}</div> : <Empty icon="approvals" title="Nothing nearing expiry" text={`No active lots expire within ${days} days.`}/>}<button className="expiry-link" onClick={() => setView('reports')}>Open stock report <Icon name="chevron-right" size={13}/></button></section>
+          {view === 'dashboard' && account.role === 'MEMBER' && <MemberDashboard requests={requests} movements={data.movements} getProduct={getProduct} />}
+          {view === 'dashboard' && account.role === 'ADMIN' && <>
+            <section className="panel location-overview-panel"><div className="panel-heading"><div><h2>Store / location inventory</h2><p>{locationRecordCounts.length} assigned locations · item counts, not stock units</p></div><button type="button" className="button secondary" onClick={()=>openLocationInventory('')}>View checklist</button></div>{locationRecordCounts.length?<div className="location-overview-list">{locationRecordCounts.map(({location,count})=><button type="button" className="location-overview-row" key={location} onClick={()=>openLocationInventory(location)}><span>{location}</span><strong>{count} {count===1?'item':'items'}</strong><Icon name="chevron-right" size={16}/></button>)}</div>:<Empty icon="items" title="No locations assigned" text="Active item records with a store/location will appear here."/>}</section>
+            <div className="metric-grid"><article className="metric-card metric-card-clickable" role="link" tabIndex={0} aria-label="View all products" onClick={()=>openProductResults(null)} onKeyDown={event=>handleCardKeyDown(event,()=>openProductResults(null))}><div className="metric-top"><span>Total item types</span><Icon className="metric-icon blue" name="items" size={21}/></div><strong>{data.products.length}</strong><small>Active catalogue items</small><div className="metric-foot blue-text">Stockroom A <Icon name="chevron-right" size={12}/></div></article><article className="metric-card metric-card-clickable" role="link" tabIndex={0} aria-label="View inventory items" onClick={()=>openProductResults(null)} onKeyDown={event=>handleCardKeyDown(event,()=>openProductResults(null))}><div className="metric-top"><span>Units on hand</span><Icon className="metric-icon green" name="box-check" size={21}/></div><strong>{totals.reduce((sum, item) => sum + item.quantity, 0).toLocaleString()}</strong><small>Across {data.batches.filter((batch) => batch.quantity > 0).length} active batches</small><div className="metric-foot green-text">Local item balance <Icon name="external-link" size={12}/></div></article><article className="metric-card metric-card-clickable" role="link" tabIndex={0} aria-label="View low stock items" onClick={()=>openProductResults('LOW_STOCK')} onKeyDown={event=>handleCardKeyDown(event,()=>openProductResults('LOW_STOCK'))}><div className="metric-top"><span>Low stock</span><Icon className="metric-icon amber" name="warning" size={21}/></div><strong>{lowStock.length.toString().padStart(2, '0')}</strong><small>At or below minimum</small><div className="metric-foot amber-text">Needs attention <Icon name="warning" size={12}/></div></article><article className="metric-card metric-card-clickable" role="link" tabIndex={0} aria-label="View expiring inventory" onClick={openExpiringItems} onKeyDown={event=>handleCardKeyDown(event,openExpiringItems)}><div className="metric-top"><span>Expiring soon</span><Icon className="metric-icon red" name="audit" size={21}/></div><strong>{expiring.length.toString().padStart(2, '0')}</strong><small>Within {days} days</small><div className="metric-foot red-text">Review expiry dates <Icon name="chevron-right" size={12}/></div></article><article className="metric-card metric-card-clickable expired-metric-card" role="link" tabIndex={0} aria-label="View expired stock" onClick={openExpiredItems} onKeyDown={event=>handleCardKeyDown(event,openExpiredItems)}><div className="metric-top"><span>Expired Stock</span><Icon className="metric-icon red" name="trash" size={21}/></div><strong>{expiredCount.toString().padStart(2,'0')}</strong><small>Active batches past expiry</small><div className="metric-foot red-text">Review expired batches <Icon name="chevron-right" size={12}/></div></article></div>
+            <section className="panel expiry-panel"><div className="panel-heading"><div><h2>Expiry watch</h2><p>Lots approaching their date</p></div><SearchableSelect ariaLabel="Expiry window" value={days} onChange={setDays} options={[{value:'15',label:'15 days'},{value:'30',label:'30 days'},{value:'60',label:'60 days'},{value:'90',label:'90 days'}]}/></div>{expiring.length ? <div className="expiry-list">{expiring.map((batch) => { const product = getProduct(batch.productId); return <div className="expiry-row expiry-row-clickable" key={batch.id} role="link" tabIndex={0} aria-label={`View ${product?.name ?? 'item'} batch ${batch.batchId}`} onClick={()=>{setSelectedExpiredBatch(batch)}} onKeyDown={event=>handleCardKeyDown(event,()=>setSelectedExpiredBatch(batch))}><Icon className="expiry-symbol" name="audit" size={20}/><div className="expiry-info"><b>{product?.name}</b><small>{batch.batchId} - {batch.quantity} {product?.unit}</small></div><span className={`expiry-date ${batch.expiry < today() ? 'expired' : ''}`}>{fmtDate(batch.expiry)}</span></div> })}</div> : <Empty icon="approvals" title="Nothing nearing expiry" text={`No active lots expire within ${days} days.`}/>}<button className="expiry-link" onClick={() => setView('reports')}>Open stock report <Icon name="chevron-right" size={13}/></button></section>
             <section className="panel stock-panel"><div className="panel-heading"><div><h2>Stock at a glance</h2><p>Current item-wide balance against minimum level</p></div><button className="text-button" onClick={() => setView('items')}>View item catalogue <Icon name="chevron-right" size={13}/></button></div><ProductTable rows={filteredProducts.slice(0, 5)} query={filter} setQuery={setFilter} batches={data.batches} onProductSelect={openProduct}/></section>
           </>}
-          {view === 'expired' && <section className="panel stock-panel expired-stock-panel"><div className="panel-heading"><div><h2>{expiredFilter==='ACTIVE'?'Active batches':expiredFilter==='EXPIRED'?'Expired batches':'Disposed batches'} ({filteredExpiredBatches.length})</h2><p>{account.role==='ADMIN'?'Review batch balances and audited stock disposals.':'Read-only inventory and disposal history.'}</p></div></div><div className="toolbar"><div className="filter-tabs inventory-status-tabs" role="group" aria-label="Batch status filter">{(['ACTIVE','EXPIRED','DISPOSED'] as const).map(status=><button key={status} type="button" className={`filter-tab inventory-status-tab${expiredFilter===status?' selected':''}`} aria-pressed={expiredFilter===status} onClick={()=>setExpiredFilter(status)}>{status==='ACTIVE'?'Active':status==='EXPIRED'?'Expired':'Disposed'}</button>)}</div><Search value={expiredQuery} onChange={setExpiredQuery} placeholder="Search item, brand, or batch..."/><span className="table-note">{filteredExpiredBatches.reduce((sum,b)=>sum+b.quantity,0).toLocaleString()} remaining units</span></div>{filteredExpiredBatches.length?<div className="table-wrap"><table><thead><tr><th>ITEM</th><th>BRAND</th><th>BATCH</th><th>EXPIRY DATE</th><th>REMAINING QTY</th><th>DISPOSED DATE</th><th>DISPOSED BY</th><th>STATUS</th>{account.role==='ADMIN'&&<th>ACTIONS</th>}</tr></thead><tbody>{filteredExpiredBatches.map(batch=>{const product=getProduct(batch.productId),batchHistory=disposals.filter(d=>d.batchDbId===batch.id),latest=batchHistory[0],status=batchHistory.length?'Disposed':batch.expiry&&batch.expiry<today()?'Expired':'Active';return <tr key={batch.id}><td>{product?.name}</td><td>{product?.brand||'-'}</td><td>{batch.batchId}</td><td>{batch.expiry?fmtDate(batch.expiry):'-'}</td><td>{batch.quantity} {product?.unit}</td><td>{latest?fmtDate(latest.date):'-'}</td><td>{latest?.disposedBy??'-'}</td><td><span className={`badge inventory-status-badge ${status.toLowerCase()}`}><i/>{status}</span></td>{account.role==='ADMIN'&&<td><div className="expired-actions"><button type="button" className="button secondary" onClick={()=>setSelectedExpiredBatch(batch)}>View details</button>{batch.quantity>0&&batch.expiry<today()&&<button type="button" className="button secondary dispose-button" onClick={()=>beginBatchDisposal(batch)}>Dispose</button>}</div></td>}</tr>})}</tbody></table></div>:<Empty icon="audit" title="No matching batches" text="Try another search or select a different status."/>}</section>}
-          {view === 'items' && <><div className="expiry-summary-grid"><article className="expiry-summary-card soon"><span>Expiring soon</span><strong>{expiringSoonCount}</strong><small>Active batches within {days} days</small></article><article className="expiry-summary-card expired"><span>Expired</span><strong>{expiredCount}</strong><small>Active batches past expiry</small></article></div><section className="panel stock-panel"><div className="panel-heading"><div><h2>{productStatusFilter==='LOW_STOCK'?'Low stock items':'All items'} <span className="count-chip">{productStatusFilter==='LOW_STOCK'?visibleProducts.length:data.products.length}</span></h2><p>{productStatusFilter==='LOW_STOCK'?'Items at or below their minimum stock level.':'Search and review current stock by item.'}</p>{productStatusFilter==='LOW_STOCK'&&<button type="button" className="text-button product-filter-clear" onClick={()=>setProductStatusFilter(null)}>Clear low-stock filter <Icon name="close" size={13}/></button>}</div><button className="button secondary" onClick={() => exportCsv('items')}><Icon name="reports" size={15}/>&nbsp; Export list</button></div><ProductTable rows={visibleProducts} query={filter} setQuery={setFilter} batches={data.batches} onProductSelect={openProduct} onArchive={item=>void archiveItem(item).catch(error=>setMessage(error instanceof Error?error.message:'Could not archive item.'))} canArchive={account.role==='ADMIN'} onEdit={startItemEdit} canEdit={account.role==='ADMIN'}/></section><section className="panel form-panel" id="new-item"><div className="panel-heading"><div><h2>{editingItemId?'Edit item':account.role==='MEMBER'?'Request a new item':'Add item'}</h2><p>{account.role==='MEMBER'?'An Admin must approve this request before the item is added.':'Catalogue changes are an Admin responsibility.'}</p></div></div><form className="form-grid" onSubmit={addItem}><div className="scan-item-field new-item-code-field"><Field label="Item code" required><input required maxLength={80} className={itemCodeStatus === "duplicate" ? "item-code-duplicate" : undefined} aria-invalid={itemCodeStatus === "duplicate"} aria-describedby={itemCodeStatus === "duplicate" ? "item-code-duplicate-message" : undefined} value={itemForm.code} onChange={(e) => { const code=e.target.value; setItemForm({ ...itemForm, code }); void checkItemCode(code); }}/></Field>{itemCodeStatus === "duplicate" && <p id="item-code-duplicate-message" className="item-code-error" role="alert">Item ID already exists and has already been recorded.</p>}<button type="button" className="button secondary scan-button" onClick={()=>{prepareScanSound();setScanError('');setScanTarget({type:'new-item'})}}><Icon name="scan" size={18}/><span>Scan barcode</span></button></div><Field label="Item name" required><input required maxLength={160} value={itemForm.name} onChange={(e) => setItemForm({ ...itemForm, name: e.target.value })} placeholder="Product name"/></Field><Field label="Unit" required><input required list="item-unit-suggestions" maxLength={80} value={itemForm.unit} onChange={(e) => setItemForm({ ...itemForm, unit: e.target.value })} placeholder="Box, pack, or each..."/><datalist id="item-unit-suggestions">{unitSuggestions.map(value=><option key={value} value={value}/>)}</datalist></Field><Field label="Brand"><input list="item-brand-suggestions" maxLength={160} value={itemForm.brand} onChange={(e) => setItemForm({ ...itemForm, brand: e.target.value })} placeholder="Optional"/><datalist id="item-brand-suggestions">{brandSuggestions.map(value=><option key={value} value={value}/>)}</datalist></Field><Field label="Store / location"><input list="item-location-suggestions" maxLength={160} value={itemForm.storeLocation} onChange={e=>setItemForm({...itemForm,storeLocation:e.target.value})} placeholder="e.g. Main store / Shelf A3"/><datalist id="item-location-suggestions">{storeLocationSuggestions.map(value=><option key={value} value={value}/>)}</datalist></Field>{!editingItemId&&<Field label="Opening balance" required><input type="number" min="0" step="1" required value={itemForm.openingBalance} onChange={e=>setItemForm({...itemForm,openingBalance:e.target.value})}/></Field>}<Field label="Minimum stock"><input type="number" min="0" step="1" value={itemForm.minimum} onChange={(e) => setItemForm({ ...itemForm, minimum: e.target.value })}/></Field><div className="form-note full-span"><Icon name="info" size={17}/><div><b>Opening balance is immutable</b><p>It is recorded once when the item is created. Without an expiry date, it can be issued only after dated eligible batches.</p></div></div><div className="form-submit"><button disabled={submitting.item||itemCodeStatus==='duplicate'||itemCodeStatus==='checking'||itemCodeStatus==='error'} className="button primary">{submitting.item?'Submitting...':editingItemId?'Save changes':account.role==='MEMBER'?'Submit request':'Add item'}</button>{editingItemId&&<button type='button' className='button secondary' onClick={()=>{setEditingItemId(null);setItemForm({code:'',name:'',unit:'',brand:'',minimum:'0',storeLocation:'',openingBalance:'0'})}}>Cancel</button>}</div></form></section></>}
-          {view === 'suppliers' && <><section className="panel stock-panel"><div className="panel-heading"><div><h2>Supplier directory <span className="count-chip">{data.suppliers.length}</span></h2><p>Suppliers available for stock receipts.</p></div></div>{data.suppliers.length ? <div className="table-wrap"><table><thead><tr><th>SUPPLIER</th><th>CONTACT PERSON</th><th>CONTACT NUMBER</th><th>STATUS</th></tr></thead><tbody>{data.suppliers.map((supplier) => <tr key={supplier.id}><td><div className="item-cell"><span className="item-symbol">{supplier.name.slice(0,1).toUpperCase()}</span><div><b>{supplier.name}</b><small>Supplier record #{supplier.id}</small></div></div></td><td>{supplier.contactPerson||'-'}</td><td>{supplier.contactNumber||'-'}</td><td><span className={`badge ${supplier.active ? 'good' : 'warning'}`}><i/>{supplier.active ? 'Active' : 'Inactive'}</span></td></tr>)}</tbody></table></div> : <Empty icon="suppliers" title="No suppliers yet" text="Add your first supplier below."/>}</section><section className="panel form-panel"><div className="panel-heading"><div><h2>{account.role==='MEMBER'?'Request a supplier':'Add supplier'}</h2><p>{account.role==='MEMBER'?'An Admin must approve the supplier before it is added.':'Supplier names must be unique.'}</p></div></div><form className="form-grid" onSubmit={addSupplier}><Field label="Supplier name" required><input required maxLength={160} value={supplierForm.name} onChange={(e) => setSupplierForm({ ...supplierForm, name:e.target.value })} placeholder="Company or supplier name"/></Field><Field label="Contact person"><input maxLength={160} autoComplete="name" value={supplierForm.contactPerson} onChange={e=>setSupplierForm({...supplierForm,contactPerson:e.target.value})} placeholder="Optional contact name"/></Field><Field label="Contact number"><input type="tel" maxLength={40} autoComplete="tel" value={supplierForm.contactNumber} onChange={e=>setSupplierForm({...supplierForm,contactNumber:e.target.value})} placeholder="Optional phone number"/></Field><div className="form-submit"><button disabled={submitting.supplier} className="button primary"><Icon name="add" size={15}/>&nbsp; {submitting.supplier?'Submitting...':account.role==='MEMBER'?'Submit supplier request':'Add supplier'}</button></div></form></section></>}
+          {view === 'expired' && <section className="panel stock-panel expired-stock-panel"><div className="panel-heading"><div><h2>{expiredFilter==='ACTIVE'?'Active batches':expiredFilter==='EXPIRING'?'Expiring soon':expiredFilter==='EXPIRED'?'Expired batches':'Disposed batches'} ({filteredExpiredBatches.length})</h2><p>{account.role==='ADMIN'?'Review batch balances and audited stock disposals.':'Read-only inventory and disposal history.'}</p></div></div><div className="toolbar"><div className="filter-tabs inventory-status-tabs" role="group" aria-label="Batch status filter">{(['ACTIVE','EXPIRING','EXPIRED','DISPOSED'] as const).map(status=><button key={status} type="button" className={`filter-tab inventory-status-tab${expiredFilter===status?' selected':''}`} aria-pressed={expiredFilter===status} onClick={()=>setExpiredFilter(status)}>{status==='ACTIVE'?'Active':status==='EXPIRING'?'Expiring soon':status==='EXPIRED'?'Expired':'Disposed'}</button>)}</div><Search value={expiredQuery} onChange={setExpiredQuery} placeholder="Search item, brand, or batch..."/><span className="table-note">{filteredExpiredBatches.reduce((sum,b)=>sum+b.quantity,0).toLocaleString()} remaining units</span></div>{filteredExpiredBatches.length?<div className="table-wrap"><table><thead><tr><th>ITEM</th><th>BRAND</th><th>BATCH</th><th>EXPIRY DATE</th><th>REMAINING QTY</th><th>DISPOSED DATE</th><th>DISPOSED BY</th><th>STATUS</th>{account.role==='ADMIN'&&<th>ACTIONS</th>}</tr></thead><tbody>{filteredExpiredBatches.map(batch=>{const product=getProduct(batch.productId),batchHistory=disposals.filter(d=>d.batchDbId===batch.id),latest=batchHistory[0],status=batchHistory.length?'Disposed':batch.expiry&&batch.expiry<today()?'Expired':'Active';return <tr key={batch.id}><td>{product?.name}</td><td>{product?.brand||'-'}</td><td>{batch.batchId}</td><td>{batch.expiry?fmtDate(batch.expiry):'-'}</td><td>{batch.quantity} {product?.unit}</td><td>{latest?fmtDate(latest.date):'-'}</td><td>{latest?.disposedBy??'-'}</td><td><span className={`badge inventory-status-badge ${status.toLowerCase()}`}><i/>{status}</span></td>{account.role==='ADMIN'&&<td><div className="expired-actions"><button type="button" className="button secondary" onClick={()=>setSelectedExpiredBatch(batch)}>View details</button>{batch.quantity>0&&batch.expiry<today()&&<button type="button" className="button secondary dispose-button" onClick={()=>beginBatchDisposal(batch)}>Dispose</button>}</div></td>}</tr>})}</tbody></table></div>:<Empty icon="audit" title="No matching batches" text="Try another search or select a different status."/>}</section>}
+          {view === 'items' && <><div className="expiry-summary-grid"><article className="expiry-summary-card soon"><span>Expiring soon</span><strong>{expiringSoonCount}</strong><small>Active batches within {days} days</small></article><article className="expiry-summary-card expired"><span>Expired</span><strong>{expiredCount}</strong><small>Active batches past expiry</small></article></div><section className="panel stock-panel"><div className="panel-heading"><div><h2>{productStatusFilter==='LOW_STOCK'?'Low stock items':'All items'} <span className="count-chip">{productStatusFilter==='LOW_STOCK'?visibleProducts.length:data.products.length}</span></h2><p>{productStatusFilter==='LOW_STOCK'?'Items at or below their minimum stock level.':'Search and review current stock by item.'}</p>{productStatusFilter==='LOW_STOCK'&&<button type="button" className="text-button product-filter-clear" onClick={()=>setProductStatusFilter(null)}>Clear low-stock filter <Icon name="close" size={13}/></button>}</div><button className="button secondary" onClick={() => exportCsv('items')}><Icon name="reports" size={15}/>&nbsp; Export list</button></div><ProductTable rows={visibleProducts} query={filter} setQuery={setFilter} batches={data.batches} onProductSelect={openProduct} onArchive={item=>void archiveItem(item).catch(error=>setMessage(error instanceof Error?error.message:'Could not archive item.'))} canArchive={account.role==='ADMIN'} onEdit={startItemEdit} canEdit={account.role==='ADMIN'}/></section>{itemDialogOpen && createPortal(<div className="item-dialog-backdrop" role="presentation" onMouseDown={event=>{if(event.target===event.currentTarget)closeItemDialog()}}><section className="item-dialog panel form-panel" ref={itemDialogRef} role="dialog" aria-modal="true" aria-labelledby="item-dialog-title" tabIndex={-1}><div className="panel-heading"><div><h2 id="item-dialog-title">{editingItemId?'Edit item':account.role==='MEMBER'?'Request a new item':'Add item'}</h2><p>{account.role==='MEMBER'?'An Admin must approve this request before the item is added.':'Catalogue changes are an Admin responsibility.'}</p></div><button ref={itemDialogCloseRef} type="button" className="receipt-review-close" aria-label="Close item form" onClick={closeItemDialog}><Icon name="close" size={18}/></button></div><form className="form-grid" onSubmit={addItem}><div className="scan-item-field new-item-code-field"><Field label="Item code" required><input required maxLength={80} className={itemCodeStatus === "duplicate" ? "item-code-duplicate" : undefined} aria-invalid={itemCodeStatus === "duplicate"} aria-describedby={itemCodeStatus === "duplicate" ? "item-code-duplicate-message" : undefined} value={itemForm.code} onChange={(e) => { const code=e.target.value; setItemForm({ ...itemForm, code }); void checkItemCode(code); }}/></Field>{itemCodeStatus === "duplicate" && <p id="item-code-duplicate-message" className="item-code-error" role="alert">Item ID already exists and has already been recorded.</p>}<button type="button" className="button secondary scan-button" onClick={()=>{prepareScanSound();setScanError('');setScanTarget({type:'new-item'})}}><Icon name="scan" size={18}/><span>Scan barcode</span></button></div><Field label="Item name" required><input required maxLength={160} value={itemForm.name} onChange={(e) => setItemForm({ ...itemForm, name: e.target.value })} placeholder="Product name"/></Field><Field label="Unit" required><input required list="item-unit-suggestions" maxLength={80} value={itemForm.unit} onChange={(e) => setItemForm({ ...itemForm, unit: e.target.value })} placeholder="Box, pack, or each..."/><datalist id="item-unit-suggestions">{unitSuggestions.map(value=><option key={value} value={value}/>)}</datalist></Field><Field label="Brand"><input list="item-brand-suggestions" maxLength={160} value={itemForm.brand} onChange={(e) => setItemForm({ ...itemForm, brand: e.target.value })} placeholder="Optional"/><datalist id="item-brand-suggestions">{brandSuggestions.map(value=><option key={value} value={value}/>)}</datalist></Field><Field label="Store / location"><input list="item-location-suggestions" maxLength={160} value={itemForm.storeLocation} onChange={e=>setItemForm({...itemForm,storeLocation:e.target.value})} placeholder="e.g. Main store / Shelf A3"/><datalist id="item-location-suggestions">{storeLocationSuggestions.map(value=><option key={value} value={value}/>)}</datalist></Field><Field label="Opening balance" required><input type="number" min="0" step="1" required={editingItemId===null} readOnly={editingItemId!==null} value={itemForm.openingBalance} onChange={e=>setItemForm({...itemForm,openingBalance:e.target.value})}/></Field><Field label="Minimum stock"><input type="number" min="0" step="1" value={itemForm.minimum} onChange={(e) => setItemForm({ ...itemForm, minimum: e.target.value })}/></Field><div className="form-note full-span"><Icon name="info" size={17}/><div><b>Opening balance is immutable</b><p>It is recorded once when the item is created. Without an expiry date, it can be issued only after dated eligible batches.</p></div></div><div className="form-submit"><button disabled={submitting.item||itemCodeStatus==='duplicate'||itemCodeStatus==='checking'||itemCodeStatus==='error'} className="button primary">{submitting.item?'Submitting...':editingItemId?'Save changes':account.role==='MEMBER'?'Add item request':'Add item'}</button>{editingItemId&&<button type='button' className='button secondary' onClick={()=>{setEditingItemId(null);setItemForm({code:'',name:'',unit:'',brand:'',minimum:'0',storeLocation:'',openingBalance:'0'})}}>Cancel</button>}</div></form></section></div>, document.body)}</>}
+          {view === 'suppliers' && <><section className="panel stock-panel"><div className="panel-heading"><div><h2>Supplier directory <span className="count-chip">{data.suppliers.length}</span></h2><p>Suppliers available for stock receipts.</p></div></div>{data.suppliers.length ? <div className="table-wrap"><table><thead><tr><th>SUPPLIER</th><th>CONTACT PERSON</th><th>CONTACT NUMBER</th><th>STATUS</th></tr></thead><tbody>{data.suppliers.map((supplier) => <tr key={supplier.id}><td><div className="item-cell"><span className="item-symbol">{supplier.name.slice(0,1).toUpperCase()}</span><div><b>{supplier.name}</b><small>Supplier record #{supplier.id}</small></div></div></td><td>{supplier.contactPerson||'-'}</td><td>{supplier.contactNumber||'-'}</td><td><span className={`badge ${supplier.active ? 'good' : 'warning'}`}><i/>{supplier.active ? 'Active' : 'Inactive'}</span></td></tr>)}</tbody></table></div> : <Empty icon="suppliers" title="No suppliers yet" text="Add your first supplier below."/>}</section><section className="panel form-panel"><div className="panel-heading"><div><h2>Add supplier</h2><p>Supplier names must be unique.</p></div></div><form className="form-grid" onSubmit={addSupplier}><Field label="Supplier name" required><input required maxLength={160} value={supplierForm.name} onChange={(e) => setSupplierForm({ ...supplierForm, name:e.target.value })} placeholder="Company or supplier name"/></Field><Field label="Contact person"><input maxLength={160} autoComplete="name" value={supplierForm.contactPerson} onChange={e=>setSupplierForm({...supplierForm,contactPerson:e.target.value})} placeholder="Optional contact name"/></Field><Field label="Contact number"><input type="tel" maxLength={40} autoComplete="tel" value={supplierForm.contactNumber} onChange={e=>setSupplierForm({...supplierForm,contactNumber:e.target.value})} placeholder="Optional phone number"/></Field><div className="form-submit"><button disabled={submitting.supplier} className="button primary"><Icon name="add" size={15}/>&nbsp; {submitting.supplier?'Adding...':'Add supplier'}</button></div></form></section></>}
           {view === 'restock' && <div className="single-column">
             <section className="panel form-panel">
               <div className="panel-heading">
@@ -900,8 +1120,8 @@ function editRequest(request:typeof requests[number]) {
                       <Field label="Receiving reference">
                         <input maxLength={120} value={receiptReference} onChange={event => setReceiptReference(event.target.value)} placeholder="Inspection or delivery reference" />
                       </Field>
-                    </div>
-                  </section>
+        </div>
+      </section>
                   <section className="receipt-lines">
                     <div className="receipt-lines-heading">
                       <div>
@@ -909,6 +1129,13 @@ function editRequest(request:typeof requests[number]) {
                         <p>Add one row for each item or expiry lot. Leave expiry blank for items with no expiration date.</p>
                       </div>
                     </div>
+                    <section className="bulk-entry-panel" aria-label="AI-assisted bulk item entry">
+                      <div className="bulk-entry-heading"><div><b>AI-assisted bulk entry</b><p>Paste an item and whole-number quantity per line. Optionally add an expiry date for receipts. Matching runs locally; nothing is saved during analysis.</p></div></div>
+                      <label className="bulk-entry-label" htmlFor="receipt-bulk-entry">Paste receipt items</label>
+                      <textarea id="receipt-bulk-entry" rows={4} value={receiptBulkText} onChange={event=>{setReceiptBulkText(event.target.value);setReceiptBulkRows(null)}} placeholder={'Hotdog - 5 - 12.12.28\nChicken - 10 - 01.10.28\nSugar 10'} />
+                      <button type="button" className="button secondary" disabled={!receiptBulkText.trim()} onClick={()=>setReceiptBulkRows(analyzeBulkEntry(receiptBulkText,'RECEIPT'))}>Analyze</button>
+                      {receiptBulkRows&&<BulkEntryPreview rows={receiptBulkRows} products={data.products} kind="RECEIPT" onChoose={(index,id)=>setReceiptBulkRows(current=>current?.map((row,rowIndex)=>rowIndex===index?{...row,productId:id,suggestionId:'',error:''}:row)??null)} onApply={()=>applyBulkRows(receiptBulkRows,'RECEIPT')} />}
+                    </section>
                     {receiptItems.map((item, index) => (
                       <div className="receipt-line" key={index}>
                         <div className="receipt-line-title">
@@ -948,7 +1175,7 @@ function editRequest(request:typeof requests[number]) {
                             type="date" value={item.expiry}
                             onChange={event => setReceiptItems(rows => rows.map((row, rowIndex) => rowIndex === index ? { ...row, expiry: event.target.value } : row))}
                           />
-                          {!item.expiry && <small className="optional-expiry-note">No date entered — no expiration date</small>}
+                          {!item.expiry && <small className="optional-expiry-note">No date entered ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â no expiration date</small>}
                         </Field>
                       </div>
                     ))}
@@ -963,7 +1190,7 @@ function editRequest(request:typeof requests[number]) {
                       <p>Each item/expiry row creates its own stock batch; expiry is optional. Issues use earliest dated eligible stock first, then batches without expiry.</p>
                     </div>
                   </div>
-                  <section className="issue-preview full-span" aria-live="polite">
+                    <section className="receipt-preview full-span" aria-live="polite">
                     <div className="receipt-review-header">
                       <div>
                         <span className="receipt-review-kicker">RESTOCK PREVIEW</span>
@@ -1003,17 +1230,17 @@ function editRequest(request:typeof requests[number]) {
               )}
             </section>
           </div>}
-          {view === 'issue' && <div className="single-column"><section className="panel form-panel"><div className="panel-heading"><div><h2>{account.role==='MEMBER'?'Request a stock issue':'New stock issue'}</h2><p>{account.role==='MEMBER'?'An Admin must approve this issue before stock is deducted.':'Eligible dated batches are allocated FEFO first; opening balances follow.'}</p></div><span className="fefo-tag"><Icon name="audit" size={15}/>&nbsp; FEFO</span></div>{data.products.length ? <form className="form-grid receipt-form" onSubmit={recordIssue}><section className="receipt-batch-details"><h3>Issue details</h3><div className="receipt-shared-grid"><Field label="Issued to" required><input required list="issued-to-suggestions" maxLength={200} value={issueParty} onChange={e=>setIssueParty(e.target.value)} placeholder="Person or department"/><datalist id="issued-to-suggestions">{issuedToSuggestions.map(value=><option key={value} value={value}/>)}</datalist></Field><Field label="Issue reference"><input maxLength={120} value={issueReference} onChange={e=>setIssueReference(e.target.value)} placeholder="Issue number (optional)"/></Field></div></section><section className="receipt-lines"><div className="receipt-lines-heading"><div><h3>Items to issue</h3><p>Add one or more items and their issue quantities.</p></div></div>{issueItems.map((item,index)=>{const available=data.batches.filter(batch=>batch.productId===Number(item.productId)&&batch.quantity>0&&(!batch.expiry||batch.expiry>=today())).reduce((sum,batch)=>sum+batch.quantity,0);return <div className="receipt-line" key={index}><div className="receipt-line-title"><b>Item {index+1}</b>{issueItems.length>1&&<button type="button" className="text-button" aria-label={`Remove item row ${index+1}`} onClick={()=>setIssueItems(rows=>rows.filter((_,rowIndex)=>rowIndex!==index))}><Icon name="close" size={14}/>&nbsp; Remove</button>}</div><div className="scan-item-field"><Field label="Item" required><SearchableSelect ariaLabel={`Issue item ${index+1}`} required value={item.productId} placeholder="Select an item" options={data.products.map(p=>({value:String(p.id),label:`${p.name} - ${p.code}`}))} onChange={productId=>setIssueItems(rows=>rows.map((row,rowIndex)=>rowIndex===index?{...row,productId}:row))}/></Field><button type="button" className="button secondary scan-button" onClick={()=>{prepareScanSound();setScanError('');setScanTarget({type:'issue'})}}><Icon name="scan" size={18}/><span>Scan barcode</span></button></div><Field label="Quantity to issue" required><input ref={element=>{if(element)issueQuantityInputs.current.set(index,element);else issueQuantityInputs.current.delete(index)}} required type="number" min="1" step="1" value={item.quantity} onChange={e=>setIssueItems(rows=>rows.map((row,rowIndex)=>rowIndex===index?{...row,quantity:e.target.value}:row))} placeholder="Whole number"/></Field>{item.productId&&<div className="availability full-span"><span>Available now</span><b>{available} {getProduct(Number(item.productId))?.unit}</b></div>}</div>})}<button type="button" className="button secondary add-receipt-item" onClick={()=>setIssueItems(rows=>[...rows,{productId:'',quantity:''}])}><Icon name="add" size={15}/>&nbsp; Add item</button></section><section className="issue-preview full-span" aria-live="polite"><div className="receipt-review-header"><div><span className="receipt-review-kicker">ISSUE PREVIEW</span><h3>Review before submission</h3><p>Updates as you edit the issue details. Batch allocation is an estimate based on current FEFO stock.</p></div></div><div className="receipt-review-details"><div><span>Issued to / department</span><b>{issueParty.trim()||'-'}</b></div><div><span>Issue reference</span><b>{issueReference.trim()||'-'}</b></div></div><div className="receipt-review-table-wrap"><table className="receipt-review-table"><thead><tr><th>Product / SKU</th><th>Quantity</th><th>Available</th><th>FEFO batch / expiry estimate</th></tr></thead><tbody>{issuePreviewItems.map(({item,product,available,allocations},index)=><tr key={index}><td>{product?.name??'Select an item'}<small>{product?.code??'-'}</small></td><td>{item.quantity||'-'}{product?.unit?` ${product.unit}`:''}</td><td>{product?`${available} ${product.unit}`:'-'}</td><td>{allocations.length?allocations.map(allocation=><span className="issue-preview-allocation" key={allocation.batch}>{allocation.batch} - expires {allocation.expiry} - {allocation.quantity} {product?.unit}</span>):'-'}</td></tr>)}</tbody></table></div></section><div className="form-submit full-span"><button disabled={submitting.issue} className="button primary">{account.role==='MEMBER'?'Submit issue request':<><Icon name="issue" size={15}/>&nbsp; Issue product</>}</button></div></form> : <Empty icon="items" title="No items available" text="Add an item before recording an issue." action="Go to items" onAction={() => setView('items')}/>}</section></div>}
-          {view === 'approvals' && <section className="panel stock-panel request-panel"><div className="panel-heading"><div><h2>{account.role==='ADMIN'?'Review requests':'My requests'}</h2><p>{account.role==='ADMIN'?'Approving applies the change once; declining keeps a history record without changing inventory.':'Requests stay out of shared inventory until an Admin approves them.'}</p></div><div className="request-heading-actions">{account.role==='ADMIN'&&pendingRequests.length>0&&<><span className="request-selection-count" aria-live="polite">{selectedPendingRequests.length} selected</span><button type="button" className="button primary" disabled={!selectedPendingRequests.length||bulkDecisionBusy} onClick={()=>confirmBulkDecision('APPROVE')}>{bulkDecisionBusy?'Processing...':'Approve selected'}</button><button type="button" className="button secondary" disabled={!selectedPendingRequests.length||bulkDecisionBusy} onClick={()=>confirmBulkDecision('DECLINE')}>Reject selected</button></>}<button className="button secondary" disabled={bulkDecisionBusy} onClick={()=>void loadRequests().catch(e=>setMessage(e instanceof Error?e.message:'Could not refresh requests.'))}>Refresh</button></div></div>{requests.length?<div className="table-wrap"><table><thead><tr>{account.role==='ADMIN'&&<th className="request-select-column"><input type="checkbox" aria-label="Select all pending requests" checked={allPendingSelected} disabled={!pendingRequests.length||bulkDecisionBusy} onChange={toggleAllPendingRequests}/></th>}<th>SUBMITTED</th>{account.role==='ADMIN'&&<th>REQUESTER</th>}<th>TYPE & REQUEST DETAILS</th><th>STATUS</th><th>REVIEW</th></tr></thead><tbody>{requests.map(request=><tr key={`${request.id}-${request.revision}`}>{account.role==='ADMIN'&&<td className="request-select-column">{request.status==='PENDING'&&<input type="checkbox" aria-label={`Select request ${request.id} from ${request.requesterName}`} checked={selectedRequestIds.has(request.id)} disabled={bulkDecisionBusy} onChange={()=>toggleRequestSelection(request.id)}/>}</td>}<td className="request-date">{request.submittedAt}</td>{account.role==='ADMIN'&&<td>{request.requesterName}</td>}<td className="request-detail-cell"><strong className="request-type">{request.type==='ITEM'?'New item':request.type==='SUPPLIER'?'New supplier':request.type==='RECEIPT'?'Stock receipt':request.type==='ISSUE'?'Stock issue':request.type}</strong><span className="request-item-name">{request.type==='RECEIPT'?Array.isArray(request.payload.items)?request.payload.items.map((line,index)=>{const item=line as {productId?:number;quantity?:number;expiry?:string};const product=data.products.find(entry=>entry.id===item.productId);return <span className="request-receipt-item" key={`${request.id}-${index}`}>{product?.name??`Item #${item.productId??'?'}`}<small>{product?`Code: ${product.code} - `:''}{item.quantity??'-'}{product?.unit?` ${product.unit}`:''} - Expires {item.expiry||'No expiration date'}</small></span>}):String(request.payload.name??'Item details unavailable'):request.type==='ISSUE'&&Array.isArray(request.payload.items)?request.payload.items.map((line,index)=>{const item=line as {productId?:number;quantity?:number};const product=data.products.find(entry=>entry.id===item.productId);return <span className="request-receipt-item" key={`${request.id}-${index}`}>{product?.name??`Item #${item.productId??'?'}`}<small>{product?`Code: ${product.code} - `:''}{item.quantity??'-'}{product?.unit?` ${product.unit}`:''}</small></span>}):request.itemName??'Item details unavailable'}</span>{request.type!=='RECEIPT'&&request.type!=='ISSUE'&&request.itemCode&&<small>Code: {request.itemCode}{request.itemUnit?` - ${request.itemUnit}`:''}</small>}<div className="request-facts">{request.type==='ITEM'?<><span><b>Code</b>{String(request.payload.code??'-')}</span><span><b>Unit</b>{String(request.payload.unit??'-')}</span><span><b>Brand</b>{String(request.payload.brand??'-')}</span><span><b>Minimum</b>{String(request.payload.minimum??'-')}</span></>:request.type==='SUPPLIER'?<><span><b>Contact person</b>{String(request.payload.contactPerson||'-')}</span><span><b>Contact number</b>{String(request.payload.contactNumber||'-')}</span></>:request.type==='RECEIPT'?<><span><b>Supplier batch</b>{String(request.payload.supplierBatch??'-')}</span><span><b>Received from</b>{String(request.payload.party??'-')}</span><span><b>Reference</b>{String(request.payload.reference??'-')}</span></>:<><span><b>Issued to</b>{String(request.payload.party??'-')}</span>{Boolean(request.payload.reference)&&<span><b>Reference</b>{String(request.payload.reference)}</span>}</>}</div></td><td><span className={`badge ${request.status==='APPROVED'?'good':request.status==='DECLINED'?'declined':'pending'}`}><i/>{request.status}</span></td><td className="request-review-cell">{request.status==='PENDING'&&account.role==='ADMIN'?<div className="request-actions"><button disabled={decidingRequest===request.id} className="button primary" onClick={()=>void decideRequest(request.id,'APPROVE').catch(e=>setMessage(e instanceof Error?e.message:'Decision failed.'))}>{decidingRequest===request.id?'Processing...':'Approve'}</button><button disabled={decidingRequest===request.id} className="button secondary" onClick={()=>void decideRequest(request.id,'DECLINE').catch(e=>setMessage(e instanceof Error?e.message:'Decision failed.'))}>{decidingRequest===request.id?'Processing...':'Reject'}</button></div>:request.status==='DECLINED'&&account.role==='MEMBER'?<div><span>{request.decisionAt} - {request.reviewerName??'Admin'}{request.note?` - ${request.note}`:''}</span><div className="request-actions" style={{marginTop:8}}><button className="button primary" onClick={()=>editRequest(request)}>Revise & resubmit</button></div></div>:request.status!=='PENDING'?<span><Icon name="box-check" size={14}/>&nbsp;{request.decisionAt} - {request.reviewerName??'Admin'}{request.note?` - ${request.note}`:''}</span>:'Awaiting review'}</td></tr>)}</tbody></table></div>:<Empty icon="approvals" title="No requests yet" text="Submitted requests and their decisions will appear here."/>}</section>}
-          {view === 'reports' && <section className="panel stock-panel"><div className="panel-heading"><div><h2>Movement ledger <span className="count-chip">{filteredMovements.length}</span></h2><p>Item-wide running balance with batch-level movement references.</p></div><div className="report-actions"><button type="button" className="button secondary" onClick={() => exportCsv('movements')}><Icon name="reports" size={15}/>&nbsp; Export report</button><button type="button" className="button primary" onClick={()=>setReportDialog({type:'PHYSICAL_COUNT',location:''})}>Physical Count / Stock Issued</button></div></div><div className="toolbar"><Search value={filter} onChange={setFilter} placeholder="Search item, batch, or recipient..."/><span className="report-date">DD-MM-YYYY - Asia/Dubai</span></div><MovementTable rows={filteredMovements} getProduct={getProduct} empty="No movements match your search." showBatch onRecordSelect={openMovement}/></section>}
+          {view === 'approvals' && <section className="panel stock-panel request-panel"><div className="panel-heading"><div><h2>{account.role==='ADMIN'?'Review requests':'My requests'}</h2><p>{account.role==='ADMIN'?'Approving applies the change once; declining keeps a history record without changing inventory.':'Requests stay out of shared inventory until an Admin approves them.'}</p></div><div className="request-heading-actions">{account.role==='ADMIN'&&pendingRequests.length>0&&<><span className="request-selection-count" aria-live="polite">{selectedPendingRequests.length} selected</span><button type="button" className="button primary" disabled={!selectedPendingRequests.length||bulkDecisionBusy} onClick={()=>confirmBulkDecision('APPROVE')}>{bulkDecisionBusy?'Processing...':'Approve selected'}</button><button type="button" className="button secondary" disabled={!selectedPendingRequests.length||bulkDecisionBusy} onClick={()=>confirmBulkDecision('DECLINE')}>Reject selected</button></>}<button className="button secondary" disabled={bulkDecisionBusy} onClick={()=>void loadRequests().catch(e=>setMessage(e instanceof Error?e.message:'Could not refresh requests.'))}>Refresh</button></div></div>{requests.length?<div className="table-wrap"><table><thead><tr>{account.role==='ADMIN'&&<th className="request-select-column"><input type="checkbox" aria-label="Select all pending requests" checked={allPendingSelected} disabled={!pendingRequests.length||bulkDecisionBusy} onChange={toggleAllPendingRequests}/></th>}<th>SUBMITTED</th>{account.role==='ADMIN'&&<th>REQUESTER</th>}<th>TYPE & REQUEST DETAILS</th><th>STATUS</th><th>REVIEW</th></tr></thead><tbody>{requests.map(request=><tr key={`${request.id}-${request.revision}`}>{account.role==='ADMIN'&&<td className="request-select-column">{request.status==='PENDING'&&<input type="checkbox" aria-label={`Select request ${request.id} from ${request.requesterName}`} checked={selectedRequestIds.has(request.id)} disabled={bulkDecisionBusy} onChange={()=>toggleRequestSelection(request.id)}/>}</td>}<td className="request-date">{request.submittedAt}</td>{account.role==='ADMIN'&&<td>{request.requesterName}</td>}<td className="request-detail-cell"><strong className="request-type">{request.type==='ITEM'?'New item':request.type==='SUPPLIER'?'New supplier':request.type==='RECEIPT'?'Stock receipt':request.type==='ISSUE'?'Stock issue':request.type}</strong><span className="request-item-name">{request.type==='RECEIPT'?Array.isArray(request.payload.items)?request.payload.items.map((line,index)=>{const item=line as {productId?:number;quantity?:number;expiry?:string};const product=data.products.find(entry=>entry.id===item.productId);return <span className="request-receipt-item" key={`${request.id}-${index}`}>{product?.name??`Item #${item.productId??'?'}`}<small>{product?`Code: ${product.code} - `:''}{item.quantity??'-'}{product?.unit?` ${product.unit}`:''} - Expires {item.expiry||'No expiration date'}</small></span>}):String(request.payload.name??'Item details unavailable'):request.type==='ISSUE'&&Array.isArray(request.payload.items)?request.payload.items.map((line,index)=>{const item=line as {productId?:number;quantity?:number};const product=data.products.find(entry=>entry.id===item.productId);return <span className="request-receipt-item" key={`${request.id}-${index}`}>{product?.name??`Item #${item.productId??'?'}`}<small>{product?`Code: ${product.code} - `:''}{item.quantity??'-'}{product?.unit?` ${product.unit}`:''}</small></span>}):request.itemName??'Item details unavailable'}</span>{request.type!=='RECEIPT'&&request.type!=='ISSUE'&&request.itemCode&&<small>Code: {request.itemCode}{request.itemUnit?` - ${request.itemUnit}`:''}</small>}<div className="request-facts">{request.type==='ITEM'?<><span><b>Code</b>{String(request.payload.code??'-')}</span><span><b>Unit</b>{String(request.payload.unit??'-')}</span><span><b>Brand</b>{String(request.payload.brand??'-')}</span><span><b>Minimum</b>{String(request.payload.minimum??'-')}</span></>:request.type==='SUPPLIER'?<><span><b>Contact person</b>{String(request.payload.contactPerson||'-')}</span><span><b>Contact number</b>{String(request.payload.contactNumber||'-')}</span></>:request.type==='RECEIPT'?<><span><b>Supplier batch</b>{String(request.payload.supplierBatch??'-')}</span><span><b>Received from</b>{String(request.payload.party??'-')}</span><span><b>Reference</b>{String(request.payload.reference??'-')}</span></>:<><span><b>Issued to</b>{String(request.payload.party??'-')}</span>{Boolean(request.payload.reference)&&<span><b>Reference</b>{String(request.payload.reference)}</span>}</>}</div></td><td><span className={`badge ${request.status==='APPROVED'?'good':request.status==='DECLINED'?'declined':'pending'}`}><i/>{request.status}</span></td><td className="request-review-cell">{request.status==='PENDING'&&account.role==='ADMIN'?<div className="request-actions"><button disabled={decidingRequest===request.id} className="button primary" onClick={()=>void decideRequest(request.id,'APPROVE').catch(e=>setMessage(e instanceof Error?e.message:'Decision failed.'))}>{decidingRequest===request.id?'Processing...':'Approve'}</button><button disabled={decidingRequest===request.id} className="button secondary" onClick={()=>void decideRequest(request.id,'DECLINE').catch(e=>setMessage(e instanceof Error?e.message:'Decision failed.'))}>{decidingRequest===request.id?'Processing...':'Reject'}</button></div>:request.status==='DECLINED'?<div className="request-decision-note"><span>{request.decisionAt} - {request.reviewerName??'Admin'}</span><p><strong>Rejection note:</strong> {request.note?.trim()||'No rejection note provided.'}</p></div>:request.status!=='PENDING'?<span><Icon name="box-check" size={14}/>&nbsp;{request.decisionAt} - {request.reviewerName??'Admin'}{request.note?` - ${request.note}`:''}</span>:'Awaiting review'}</td></tr>)}</tbody></table></div>:<Empty icon="approvals" title="No requests yet" text="Submitted requests and their decisions will appear here."/>}</section>}
+          {view === 'reports' && account.role === 'ADMIN' && <section className="panel stock-panel"><div className="panel-heading"><div><h2>Movement ledger <span className="count-chip">{filteredMovements.length}</span></h2><p>Item-wide running balance with batch-level movement references.</p></div><div className="report-actions"><button type="button" className="button secondary" onClick={() => exportCsv('movements')}><Icon name="reports" size={15}/>&nbsp; Export report</button><button type="button" className="button primary" onClick={()=>setReportDialog({type:'PHYSICAL_COUNT',location:''})}>Physical Count / Stock Issued</button></div></div><div className="toolbar"><Search value={filter} onChange={setFilter} placeholder="Search item, batch, or recipient..."/><span className="report-date">DD-MM-YYYY - Asia/Dubai</span></div><MovementTable rows={filteredMovements} getProduct={getProduct} empty="No movements match your search." showBatch onRecordSelect={openMovement}/></section>}
           {view === 'access' && account.role === 'ADMIN' && <><section className="panel form-panel"><div className="panel-heading"><div><h2>Create Member account</h2><p>Members sign in to the same shared inventory. Their stock changes must be submitted for Admin approval.</p></div></div><form className="form-grid" onSubmit={createMember}><Field label="Member display name" required><input required maxLength={120} autoComplete="name" value={memberForm.displayName} onChange={e=>setMemberForm({...memberForm,displayName:e.target.value})} placeholder="Member name"/></Field><Field label="Email" required><input required type="email" maxLength={254} autoComplete="email" value={memberForm.email} onChange={e=>setMemberForm({...memberForm,email:e.target.value})} placeholder="member@example.com"/></Field><Field label="Temporary password (6'128 characters)" required><input required type="password" minLength={6} maxLength={128} autoComplete="new-password" value={memberForm.password} onChange={e=>setMemberForm({...memberForm,password:e.target.value})} placeholder="Set a temporary password"/></Field><div className="form-note full-span"><Icon name="info" size={17}/><div><b>Account security</b><p>Give the temporary password directly to the Member and ask them not to reuse a password from another account.</p></div></div><div className="form-submit full-span"><button className="button primary" disabled={memberBusy}>{memberBusy?'Creating...':<><Icon name="add" size={15}/>&nbsp; Create Member account</>}</button></div></form></section><section className="panel stock-panel"><div className="panel-heading"><div><h2>Member accounts <span className="count-chip">{members.length}</span></h2><p>Archived Members remain in history but cannot sign in.</p></div><button className="button secondary" onClick={()=>void loadMembers().catch(error=>setMessage(error instanceof Error?error.message:'Could not refresh Member list.'))}>Refresh</button></div>{members.length?<div className="table-wrap"><table><thead><tr><th>MEMBER</th><th>EMAIL</th><th>STATUS</th><th>CREATED</th><th>ACTION</th></tr></thead><tbody>{members.map(member=><tr key={member.id}><td><b>{member.displayName}</b></td><td>{member.email}</td><td><span className={`badge ${member.archivedAt?'warning':member.active?'good':'warning'}`}><i/>{member.archivedAt?'Archived':member.active?'Active':'Disabled'}</span></td><td>{member.createdAt}</td><td>{!member.archivedAt&&member.active&&<button className="button secondary" onClick={()=>void archiveMember(member)}>Archive</button>}</td></tr>)}</tbody></table></div>:<Empty icon="users" title="No Member accounts yet" text="Create a Member account using the form above."/>}</section></>}
-          {view === 'audit' && account.role === 'ADMIN' && <section className="panel stock-panel audit-panel"><div className="panel-heading"><div><h2>Administrative trail</h2><p>Recent account-management events. Passwords and session tokens are never included.</p></div><button className="button secondary" onClick={()=>void loadAuditEvents().catch(error=>setMessage(error instanceof Error?error.message:'Could not refresh trail logs.'))}>Refresh</button></div>{auditEvents.length?<div className="table-wrap"><table><thead><tr><th>DATE (UTC)</th><th>ACTOR</th><th>EVENT</th><th>DETAIL</th></tr></thead><tbody>{auditEvents.map(event=><tr key={event.id}><td className="muted-cell">{event.createdAt}</td><td>{event.actorName}</td><td><span className={`movement-badge ${event.eventType.includes('DECLINED') ? 'declined' : 'received'}`}><i/>{event.eventType.replaceAll('_',' ')}</span></td><td>{event.summary}</td></tr>)}</tbody></table></div>:<Empty icon="audit" title="No trail events" text="Member account creation and archival events will appear here."/>}</section>}
+          {view === 'issue' && <div className="single-column"><section className="panel form-panel"><div className="panel-heading"><div><h2>{account.role==='MEMBER'?'Request a stock issue':'New stock issue'}</h2><p>{account.role==='MEMBER'?'An Admin must approve this issue before stock is deducted.':'Eligible dated batches are allocated FEFO first; opening balances follow.'}</p></div><span className="required-note">* Required fields</span><span className="fefo-tag"><Icon name="audit" size={15}/>&nbsp; FEFO</span></div>{data.products.length ? <form className="form-grid receipt-form" onSubmit={recordIssue}><section className="receipt-batch-details"><h3>Issue details</h3><div className="receipt-shared-grid"><Field label="Issued to" required><input required list="issued-to-suggestions" maxLength={200} value={issueParty} onChange={e=>setIssueParty(e.target.value)} placeholder="Person or department"/><datalist id="issued-to-suggestions">{issuedToSuggestions.map(value=><option key={value} value={value}/>)}</datalist></Field><Field label="Issue reference"><input maxLength={120} value={issueReference} onChange={e=>setIssueReference(e.target.value)} placeholder="Issue number (optional)"/></Field></div></section><section className="receipt-lines"><div className="receipt-lines-heading"><div><h3>Items to issue</h3><p>Add one or more items and their issue quantities.</p></div></div><section className="bulk-entry-panel" aria-label="AI-assisted bulk item entry"><div className="bulk-entry-heading"><div><b>AI-assisted bulk entry</b><p>Paste one item and whole-number quantity per line. Matching runs locally; nothing is saved during analysis.</p></div></div><label className="bulk-entry-label" htmlFor="issue-bulk-entry">Paste issue items</label><textarea id="issue-bulk-entry" rows={4} value={issueBulkText} onChange={event=>{setIssueBulkText(event.target.value);setIssueBulkRows(null)}} placeholder={'Hotdog 5\nButter 10\nSugar 10'}/><button type="button" className="button secondary" disabled={!issueBulkText.trim()} onClick={()=>setIssueBulkRows(analyzeBulkEntry(issueBulkText,'ISSUE'))}>Analyze</button>{issueBulkRows&&<BulkEntryPreview rows={issueBulkRows} products={data.products} kind="ISSUE" onChoose={(index,id)=>setIssueBulkRows(current=>current?.map((row,rowIndex)=>rowIndex===index?{...row,productId:id,suggestionId:'',error:''}:row)??null)} onApply={()=>applyBulkRows(issueBulkRows,'ISSUE')}/>}</section>{issueItems.map((item,index)=>{const available=data.batches.filter(batch=>batch.productId===Number(item.productId)&&batch.quantity>0&&(!batch.expiry||batch.expiry>=today())).reduce((sum,batch)=>sum+batch.quantity,0);return <div className="receipt-line" key={index}><div className="receipt-line-title"><b>Item {index+1}</b>{issueItems.length>1&&<button type="button" className="text-button" aria-label={`Remove item row ${index+1}`} onClick={()=>setIssueItems(rows=>rows.filter((_,rowIndex)=>rowIndex!==index))}><Icon name="close" size={14}/>&nbsp; Remove</button>}</div><div className="scan-item-field"><Field label="Item" required><SearchableSelect ariaLabel={`Issue item ${index+1}`} required value={item.productId} placeholder="Select an item" options={data.products.map(p=>({value:String(p.id),label:`${p.name} - ${p.code}`}))} onChange={productId=>setIssueItems(rows=>rows.map((row,rowIndex)=>rowIndex===index?{...row,productId}:row))}/></Field><button type="button" className="button secondary scan-button" onClick={()=>{prepareScanSound();setScanError('');setScanTarget({type:'issue'})}}><Icon name="scan" size={18}/><span>Scan barcode</span></button></div><Field label="Quantity to issue" required><input ref={element=>{if(element)issueQuantityInputs.current.set(index,element);else issueQuantityInputs.current.delete(index)}} required type="number" min="1" step="1" value={item.quantity} onChange={e=>setIssueItems(rows=>rows.map((row,rowIndex)=>rowIndex===index?{...row,quantity:e.target.value}:row))} placeholder="Whole number"/></Field>{item.productId&&<div className="issue-available-now" aria-live="polite"><span>Available now</span><strong>{available} {getProduct(Number(item.productId))?.unit??'units'}</strong></div>}</div>})}<button type="button" className="button secondary" onClick={()=>setIssueItems(rows=>[...rows,{productId:'',quantity:''}])}><Icon name="add" size={15}/>&nbsp; Add item</button></section><div className="form-note full-span"><Icon name="info" size={17}/><div><b>FEFO tracking enabled</b><p>Issues use the earliest eligible expiry first. Expired batches are excluded; opening balances are used after dated stock.</p></div></div>{issuePreviewItems.some(item=>item.item.productId)&&<section className="issue-preview receipt-preview full-span" aria-live="polite"><div className="receipt-review-header"><div><span className="receipt-review-kicker">ISSUE PREVIEW</span><h3>Review before submission</h3><p>Updates as you edit the issue details.</p></div></div><div className="receipt-review-details"><div><span>Issued to / department</span><b>{issueParty.trim()||'-'}</b></div><div><span>Issue reference</span><b>{issueReference.trim()||'-'}</b></div></div><div className="receipt-review-table-wrap"><table className="receipt-review-table issue-review-table"><thead><tr><th>Product / SKU</th><th>Quantity</th><th>Available</th><th>FEFO batch / expiry estimate</th></tr></thead><tbody>{issuePreviewItems.filter(({item})=>item.productId).map(({item,product,available,allocations},index)=><tr key={`${item.productId}-${index}`}><td>{product?.name??'Unknown item'}<small>{product?.code??'-'}</small></td><td>{item.quantity||'-'}{product?.unit?` ${product.unit}`:''}</td><td>{available} {product?.unit??'units'}</td><td>{allocations.length?allocations.map(allocation=><span className="issue-preview-allocation" key={`${allocation.batch}-${allocation.expiry}`}>{allocation.quantity} from {allocation.batch} ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â {allocation.expiry==='No expiry (opening balance)'?'No expiry (opening balance)':fmtDate(allocation.expiry)}</span>):'-'}</td></tr>)}</tbody></table></div></section>}<div className="form-submit full-span"><button disabled={submitting.issue} className="button primary">{account.role==='MEMBER'?'Submit issue request':'Record stock issue'}</button></div></form> : <Empty icon="items" title="No items available" text="Add an item before recording an issue." action="Go to items" onAction={()=>setView('items')}/>}</section></div>}
         </>}
         <footer className="page-footer"><span>Stockroom <b>-</b> Local browser prototype</span><span>Reports use DD-MM-YYYY - Asia/Dubai</span></footer>
       </section>
     </main>
-    {reportDialog&&<div className="receipt-review-backdrop" role="presentation" onMouseDown={event=>{if(event.target===event.currentTarget&&!reportBusy)setReportDialog(null)}}><section className="receipt-review-dialog report-dialog" role="dialog" aria-modal="true" aria-labelledby="location-report-title"><header className="receipt-review-header"><div><span className="receipt-review-kicker">REPORT EXPORT</span><h2 id="location-report-title">Print or download a report</h2><p>Choose the report and location. In the print dialog, select “Save as PDF” to download.</p></div><button type="button" className="receipt-review-close" aria-label="Close report dialog" disabled={reportBusy} onClick={()=>setReportDialog(null)}>×</button></header><div className="form-grid report-dialog-fields"><Field label="Report type" required><select value={reportDialog.type} onChange={event=>setReportDialog({...reportDialog,type:event.target.value as ReportDialogState['type']})}><option value="PHYSICAL_COUNT">Physical Count Checklist</option><option value="STOCK_ISSUED">Stock Issued (this month)</option></select></Field><Field label="Store / Location" required><select value={reportDialog.location} onChange={event=>setReportDialog({...reportDialog,location:event.target.value})}><option value="">Unassigned / No location</option>{storeLocationSuggestions.map(location=><option key={location} value={location}>{location}</option>)}</select></Field></div><footer className="receipt-review-actions"><button type="button" className="button secondary" disabled={reportBusy} onClick={()=>setReportDialog(null)}>Cancel</button><button type="button" className="button primary" disabled={reportBusy} onClick={()=>void generateLocationReport()}>{reportBusy?'Preparing...':'Print / Save as PDF'}</button></footer></section></div>}
-    {revisionTarget&&<RevisionEditor key={`${revisionTarget.id}-${revisionTarget.revision}`} request={revisionTarget} busy={submitting.revision===true} onCancel={()=>setRevisionTarget(null)} onSubmit={payload=>void reviseRequest(payload)}/>}
+
+     {locationInventoryDialog&&createPortal(<div className="receipt-review-backdrop location-inventory-backdrop" role="presentation" onMouseDown={event=>{if(event.target===event.currentTarget)setLocationInventoryDialog(null)}}><section className="receipt-review-dialog location-inventory-dialog" ref={locationInventoryDialogRef} role="dialog" aria-modal="true" aria-labelledby="location-inventory-title" tabIndex={-1}><header className="receipt-review-header"><div><span className="receipt-review-kicker">INVENTORY AUDIT CHECKLIST</span><h2 id="location-inventory-title">Items by store / location</h2><p>{locationRecordCounts.length} assigned locations · active item records only</p></div><button ref={locationInventoryCloseRef} type="button" className="receipt-review-close" aria-label="Close location inventory" onClick={()=>setLocationInventoryDialog(null)}><Icon name="close" size={17}/></button></header><div className="location-inventory-controls"><Field label="Store / Location"><select aria-label="Store / Location" value={locationInventoryDialog.location} onChange={event=>setLocationInventoryDialog({location:event.target.value})}>{locationRecordCounts.map(({location})=><option key={location} value={location}>{location}</option>)}</select></Field><span>{locationItems.length} {locationItems.length===1?'item record':'item records'}</span></div>{locationItems.length?<div className="table-wrap location-inventory-table-wrap"><table className="location-inventory-table"><thead><tr><th>ITEM CODE</th><th>ITEM NAME</th><th>AVAILABLE</th><th>EXPIRED</th></tr></thead><tbody>{locationItems.map(item=><tr key={item.id}><td><b>{item.code}</b></td><td>{item.name}</td><td>{item.available.toLocaleString()} {item.unit}</td><td>{item.expired?`${item.expired.toLocaleString()} ${item.unit}`:'-'}</td></tr>)}</tbody></table></div>:<Empty icon="items" title="No active item records" text="Choose another location to view its checklist."/>}<footer className="receipt-review-actions"><button type="button" className="button secondary" onClick={()=>setLocationInventoryDialog(null)}>Close</button><button type="button" className="button primary" disabled={!locationItems.length} onClick={printLocationInventory}>Print / Save as PDF</button></footer></section></div>,document.body)}
+     {reportDialog&&<div className="receipt-review-backdrop" role="presentation" onMouseDown={event=>{if(event.target===event.currentTarget&&!reportBusy)setReportDialog(null)}}><section className="receipt-review-dialog report-dialog" role="dialog" aria-modal="true" aria-labelledby="location-report-title"><header className="receipt-review-header"><div><span className="receipt-review-kicker">REPORT EXPORT</span><h2 id="location-report-title">Print or download a report</h2><p>Choose the report and location. In the print dialog, select “Save as PDF” to download.</p></div><button type="button" className="receipt-review-close" aria-label="Close report dialog" disabled={reportBusy} onClick={()=>setReportDialog(null)}><Icon name="close" size={17}/></button></header><div className="form-grid report-dialog-fields"><Field label="Report type" required><select value={reportDialog.type} onChange={event=>setReportDialog({...reportDialog,type:event.target.value as ReportDialogState['type']})}><option value="PHYSICAL_COUNT">Physical Count Checklist</option><option value="STOCK_ISSUED">Stock Issued (this month)</option></select></Field><Field label="Store / Location" required><select value={reportDialog.location} onChange={event=>setReportDialog({...reportDialog,location:event.target.value})}><option value="">Unassigned / No location</option>{storeLocationSuggestions.map(location=><option key={location} value={location}>{location}</option>)}</select></Field></div><footer className="receipt-review-actions"><button type="button" className="button secondary" disabled={reportBusy} onClick={()=>setReportDialog(null)}>Cancel</button><button type="button" className="button primary" disabled={reportBusy} onClick={()=>void generateLocationReport()}>{reportBusy?'Preparing...':'Print / Save as PDF'}</button></footer></section></div>}
     {selectedExpiredBatch&&<div className="receipt-review-backdrop" onMouseDown={event=>{if(event.target===event.currentTarget)setSelectedExpiredBatch(null)}}><section className="receipt-review-dialog" role="dialog" aria-modal="true" aria-labelledby="expired-detail-title"><div className="receipt-review-header"><div><span className="receipt-review-kicker">EXPIRED BATCH DETAILS</span><h2 id="expired-detail-title">{getProduct(selectedExpiredBatch.productId)?.name??'Inventory item'}</h2><p>Expired batch information and current remaining quantity.</p></div><button type="button" className="receipt-review-close" aria-label="Close details" onClick={()=>setSelectedExpiredBatch(null)}><Icon name="close" size={17}/></button></div><div className="receipt-review-details"><div><span>Batch number</span><b>{selectedExpiredBatch.batchId}</b></div><div><span>Supplier batch</span><b>{selectedExpiredBatch.supplierBatch||'-'}</b></div><div><span>Expiry date</span><b>{selectedExpiredBatch.expiry?fmtDate(selectedExpiredBatch.expiry):'-'}</b></div><div><span>Expired quantity remaining</span><b>{selectedExpiredBatch.quantity} {getProduct(selectedExpiredBatch.productId)?.unit}</b></div><div><span>Latest disposal</span><b>{disposals.find(d=>d.batchDbId===selectedExpiredBatch.id)?fmtDate(disposals.find(d=>d.batchDbId===selectedExpiredBatch.id)!.date):'-'}</b></div><div><span>Disposed by</span><b>{disposals.find(d=>d.batchDbId===selectedExpiredBatch.id)?.disposedBy??'-'}</b></div><div><span>Batch status</span><b>{selectedExpiredBatch.quantity===0&&disposals.some(d=>d.batchDbId===selectedExpiredBatch.id)?'Disposed':'Expired'}</b></div></div><div className="receipt-review-actions">{selectedExpiredBatch.quantity>0&&<button type="button" className="button primary dispose-stock-detail-button" onClick={()=>beginBatchDisposal(selectedExpiredBatch)}>Dispose Stock</button>}<button type="button" className="button secondary" onClick={()=>setSelectedExpiredBatch(null)}>Done</button></div></section></div>}
     {disposalBatch&&<div className="receipt-review-backdrop" onMouseDown={event=>{if(event.target===event.currentTarget&&!disposalBusy)setDisposalBatch(null)}}><section className="receipt-review-dialog disposal-dialog" role="dialog" aria-modal="true" aria-labelledby="disposal-title"><div className="receipt-review-header"><div><span className="receipt-review-kicker">STOCK DISPOSAL</span><h2 id="disposal-title">Dispose expired stock</h2><p>Records remain in disposal history, the stock ledger, and the audit trail.</p></div><button type="button" className="receipt-review-close" aria-label="Close disposal form" disabled={disposalBusy} onClick={()=>setDisposalBatch(null)}><Icon name="close" size={17}/></button></div><form className="form-grid disposal-form" onSubmit={recordDisposal}><Field label="Item name"><input readOnly value={getProduct(disposalBatch.productId)?.name??'Unknown item'}/></Field><Field label="Batch number"><input readOnly value={disposalBatch.batchId}/></Field><Field label="Expired quantity"><input readOnly value={`${disposalBatch.quantity} ${getProduct(disposalBatch.productId)?.unit??''}`}/></Field><Field label="Quantity to dispose" required><input type="number" min="1" max={disposalBatch.quantity} step="1" required value={disposalForm.quantity} onChange={event=>setDisposalForm({...disposalForm,quantity:event.target.value})}/></Field><Field label="Disposal reason"><input readOnly value="EXPIRED"/></Field><Field label="Disposal date" required><input type="date" required max={today()} value={disposalForm.date} onChange={event=>setDisposalForm({...disposalForm,date:event.target.value})}/></Field><Field label="Disposal notes"><textarea maxLength={2000} rows={3} value={disposalForm.notes} onChange={event=>setDisposalForm({...disposalForm,notes:event.target.value})} placeholder="Optional details"/></Field><div className="form-submit"><button type="button" className="button secondary" disabled={disposalBusy} onClick={()=>setDisposalBatch(null)}>Cancel</button><button className="button primary" disabled={disposalBusy}>{disposalBusy?'Recording...':'Record disposal'}</button></div></form></section></div>}
     {disposalBatch&&<div className="receipt-review-backdrop" onMouseDown={event=>{if(event.target===event.currentTarget&&!disposalBusy)setDisposalBatch(null)}}><section className="receipt-review-dialog disposal-dialog" role="dialog" aria-modal="true" aria-labelledby="disposal-title"><div className="receipt-review-header"><div><span className="receipt-review-kicker">STOCK DISPOSAL</span><h2 id="disposal-title">Dispose expired stock</h2><p>Records remain in disposal history, the stock ledger, and the audit trail.</p></div><button type="button" className="receipt-review-close" aria-label="Close disposal form" disabled={disposalBusy} onClick={()=>setDisposalBatch(null)}><Icon name="close" size={17}/></button></div><form className="form-grid disposal-form" onSubmit={recordDisposal}><Field label="Item name"><input readOnly value={getProduct(disposalBatch.productId)?.name??'Unknown item'}/></Field><Field label="Batch number"><input readOnly value={disposalBatch.batchId}/></Field><Field label="Expired quantity"><input readOnly value={`${disposalBatch.quantity} ${getProduct(disposalBatch.productId)?.unit??''}`}/></Field><Field label="Quantity to dispose" required><input type="number" min="1" max={disposalBatch.quantity} step="1" required value={disposalForm.quantity} onChange={event=>setDisposalForm({...disposalForm,quantity:event.target.value})}/></Field><Field label="Disposal reason" required><select required value={disposalForm.reason} onChange={event=>setDisposalForm({...disposalForm,reason:event.target.value})}><option>Expired</option><option>Damaged</option><option>Contaminated</option><option>Returned to Supplier</option><option>Other</option></select></Field><Field label="Disposal date" required><input type="date" required max={today()} value={disposalForm.date} onChange={event=>setDisposalForm({...disposalForm,date:event.target.value})}/></Field><Field label="Disposal notes"><textarea maxLength={2000} rows={3} value={disposalForm.notes} onChange={event=>setDisposalForm({...disposalForm,notes:event.target.value})}/></Field><div className="form-submit"><button type="button" className="button secondary" disabled={disposalBusy} onClick={()=>setDisposalBatch(null)}>Cancel</button><button className="button primary" disabled={disposalBusy}>{disposalBusy?'Recording...':'Record disposal'}</button></div></form></section></div>}
@@ -1021,19 +1248,12 @@ function editRequest(request:typeof requests[number]) {
     {scanTarget && <div className="scanner-backdrop" onMouseDown={event=>{if(event.target===event.currentTarget)closeScanner()}}><section className="scanner-dialog" role="dialog" aria-modal="true" aria-labelledby="scanner-title" aria-describedby="scanner-help"><div className="scanner-header"><div><h2 id="scanner-title">Scan item barcode</h2><p id="scanner-help">Center the product barcode in the camera view. Keep it steady and close enough for the lines and digits to look sharp.</p></div><button type="button" className="scanner-close" aria-label="Close scanner" onClick={closeScanner}><Icon name="close" size={17}/></button></div><video ref={scanVideo} className="scanner-video" muted playsInline aria-label="Live barcode camera preview"/><p className="scanner-feedback" role="status">{scanError || (scanStarting?'Starting barcode scanner...':scanActive?'Scanner is on. Center the barcode and hold steady.':'Scanner is off. Tap Start scanning below.')}</p><div className="scanner-actions">{scanError.startsWith('No item matches barcode')&&<button type="button" className="button primary" onClick={addItemFromScanner}>Add this item</button>}<button type="button" className="button secondary" onClick={closeScanner}>Close scanner</button><button type="button" className="button primary" disabled={scanStarting || scanActive} onClick={()=>void startScanner()}>{scanStarting?'Starting...':scanActive?'Scanning...':'Start scanning'}</button></div></section></div>}
     {message && <AlertModal message={message} tone={messageTone} onClose={closeMessage}/>}
     {confirmation && !message && <AlertModal title={confirmation.title} message={confirmation.message} tone="warning" confirmLabel={confirmation.confirmLabel} cancelLabel="Cancel" onClose={()=>setConfirmation(null)} onConfirm={confirmation.onConfirm}/>}
-  </div>
+  </div>}</>
 }
 
-function RevisionEditor({request,busy,onCancel,onSubmit}:{request:{id:number;revision:number;type:string;payload:Record<string,unknown>};busy:boolean;onCancel:()=>void;onSubmit:(payload:Record<string,unknown>)=>void}) {
-  const [payload,setPayload]=useState(()=>structuredClone(request.payload))
-  const [itemsText,setItemsText]=useState(()=>JSON.stringify(request.payload.items??[],null,2))
-  const [itemsError,setItemsError]=useState('')
-  function submit(event:React.FormEvent<HTMLFormElement>){event.preventDefault();if(request.type==='RECEIPT'||request.type==='ISSUE'){try{const items=JSON.parse(itemsText);if(!Array.isArray(items))throw new Error();setItemsError('');onSubmit({...payload,items})}catch{setItemsError('Enter valid JSON array data for the item lines.')}}else onSubmit(payload)}
-  return <div className="receipt-review-backdrop" onMouseDown={event=>{if(event.target===event.currentTarget&&!busy)onCancel()}}><section className="receipt-review-dialog" role="dialog" aria-modal="true" aria-labelledby="revision-dialog-title"><div className="receipt-review-header"><div><span className="receipt-review-kicker">REQUEST REVISION - #{request.id}</span><h2 id="revision-dialog-title">Edit and resubmit</h2><p>Update the declined details. The previous submission and decision remain in history.</p></div><button type="button" className="receipt-review-close" aria-label="Close revision form" disabled={busy} onClick={onCancel}><Icon name="close" size={17}/></button></div><form className="form-grid revision-form" onSubmit={submit}>{request.type==='ITEM'?<><Field label="Item code" required><input required maxLength={80} value={String(payload.code??'')} onChange={event=>setPayload({...payload,code:event.target.value})}/></Field><Field label="Item name" required><input required maxLength={160} value={String(payload.name??'')} onChange={event=>setPayload({...payload,name:event.target.value})}/></Field><Field label="Unit" required><input required maxLength={80} value={String(payload.unit??'')} onChange={event=>setPayload({...payload,unit:event.target.value})}/></Field><Field label="Brand"><input maxLength={160} value={String(payload.brand??'')} onChange={event=>setPayload({...payload,brand:event.target.value})}/></Field><Field label="Minimum stock" required><input type="number" min="0" step="1" required value={String(payload.minimum??0)} onChange={event=>setPayload({...payload,minimum:Number(event.target.value)})}/></Field><Field label="Store / location"><input maxLength={160} value={String(payload.storeLocation??'')} onChange={event=>setPayload({...payload,storeLocation:event.target.value})}/></Field><Field label="Opening balance" required><input type="number" min="0" step="1" required value={String(payload.openingBalance??0)} onChange={event=>setPayload({...payload,openingBalance:Number(event.target.value)})}/></Field></>:request.type==='SUPPLIER'?<><Field label="Supplier name" required><input required maxLength={160} value={String(payload.name??'')} onChange={event=>setPayload({...payload,name:event.target.value})}/></Field><Field label="Contact person"><input maxLength={160} value={String(payload.contactPerson??'')} onChange={event=>setPayload({...payload,contactPerson:event.target.value})}/></Field><Field label="Contact number"><input maxLength={40} value={String(payload.contactNumber??'')} onChange={event=>setPayload({...payload,contactNumber:event.target.value})}/></Field></>:<><Field label={request.type==='RECEIPT'?'Received from':'Issued to'} required><input required maxLength={200} value={String(payload.party??'')} onChange={event=>setPayload({...payload,party:event.target.value})}/></Field><Field label="Reference"><input maxLength={120} value={String(payload.reference??'')} onChange={event=>setPayload({...payload,reference:event.target.value})}/></Field>{request.type==='RECEIPT'&&<><Field label="Supplier batch"><input maxLength={120} value={String(payload.supplierBatch??'')} onChange={event=>setPayload({...payload,supplierBatch:event.target.value})}/></Field><Field label="Supplier ID"><input type="number" min="1" step="1" value={payload.supplierId?String(payload.supplierId):''} onChange={event=>setPayload({...payload,supplierId:event.target.value?Number(event.target.value):null})}/></Field></>}<Field label="Items (JSON)" required><textarea required rows={7} aria-invalid={Boolean(itemsError)} value={itemsText} onChange={event=>{setItemsText(event.target.value);setItemsError('')}}/></Field>{itemsError&&<p className="form-note" role="alert">{itemsError}</p>}<p className="form-note">Each line requires a productId and positive whole-number quantity{request.type==='RECEIPT'?' plus optional expiry date (YYYY-MM-DD)':''}.</p></>}<div className="form-submit"><button type="button" className="button secondary" disabled={busy} onClick={onCancel}>Cancel</button><button type="submit" className="button primary" disabled={busy}>{busy?'Submitting...':'Resubmit for review'}</button></div></form></section></div>
-}
-
-function Field({ label, required, children }: { label: string; required?: boolean; children: React.ReactNode }) { return <label className="field"><span>{label}{required && <i> *</i>}</span>{children}</label> }
+function Field({ label, required, children }: { label: string; required?: boolean; children: React.ReactNode }) { return <label className="field"><span>{label}{required && <i>*</i>}</span>{children}</label> }
 function SearchableSelect({ ariaLabel, value, options, onChange, placeholder = 'Select an option', required = false }: { ariaLabel: string; value: string; options: {value:string;label:string}[]; onChange: (value:string) => void; placeholder?: string; required?: boolean }) {
+
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
   const root = useRef<HTMLDivElement>(null)
@@ -1055,10 +1275,60 @@ function SearchableSelect({ ariaLabel, value, options, onChange, placeholder = '
     {open&&<div className="searchable-select-menu"><input ref={search} type="search" className="searchable-select-search" aria-label={`Search ${ariaLabel}`} placeholder="Type to search..." value={query} onChange={event=>setQuery(event.target.value)} onKeyDown={event=>{if(event.key==='Escape'){event.preventDefault();setOpen(false)}else if(event.key==='ArrowDown'){event.preventDefault();(event.currentTarget.nextElementSibling?.querySelector('button') as HTMLButtonElement|null)?.focus()}else if(event.key==='Enter'&&filtered.length===1){event.preventDefault();choose(filtered[0])}}}/><div className="searchable-select-options" role="listbox" aria-label={ariaLabel}>{filtered.length?filtered.map(option=><button type="button" role="option" aria-selected={option.value===value} className={`searchable-select-option ${option.value===value?'selected':''}`} key={option.value} onClick={()=>choose(option)}>{option.label}</button>):<div className="searchable-select-empty">No matching options</div>}</div></div>}
   </div>
 }
+function BulkEntryPreview({rows,products,kind,onChoose,onApply}:{rows:BulkEntryRow[];products:Product[];kind:'ISSUE'|'RECEIPT';onChoose:(index:number,id:string)=>void;onApply:()=>void}) {
+  const canApply=rows.length>0&&rows.every(row=>row.productId&&!row.error&&Number.isSafeInteger(Number(row.quantity))&&Number(row.quantity)>0)
+  return <div className="bulk-preview" aria-live="polite"><div className="bulk-preview-scroll"><table><thead><tr><th>Item</th><th>Quantity</th>{kind==='RECEIPT'&&<th>Expiry date (MM.DD.YY)</th>}<th>Status</th></tr></thead><tbody>{rows.map((row,index)=>{const product=products.find(item=>item.id===Number(row.productId));const expiryDisplay=row.expiry?`${row.expiry.slice(5,7)}.${row.expiry.slice(8,10)}.${row.expiry.slice(2,4)}`:'';return <tr key={`${row.source}-${index}`} className={row.error?'bulk-row-error':''}><td>{product?`${product.name} (${product.code})`:row.source}{row.suggestionId&&<select aria-label={`Suggested item for line ${index+1}`} value="" onChange={event=>onChoose(index,event.target.value)}><option value="">Choose suggested itemÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â¦</option>{products.map(option=><option key={option.id} value={option.id}>{option.name} ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â {option.code}</option>)}</select>}</td><td>{row.quantity}</td>{kind==='RECEIPT'&&<td>{expiryDisplay||'ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â'}</td>}<td>{row.error||'Matched'}</td></tr>})}</tbody></table></div><button type="button" className="button primary bulk-apply" disabled={!canApply} onClick={onApply}>Approve &amp; use these lines</button><small>Approval only fills the existing form. Review its details and submit normally to record {kind==='ISSUE'?'the issue':'the receipt'}.</small></div>
+}
+function MemberDashboard({ requests, movements, getProduct }: {
+  requests: { id:number; type:string; status:string; payload:Record<string,unknown>; itemName:string|null; itemCode:string|null; submittedAt:string; reviewerName:string|null; note:string|null; decisionAt:string|null }[]
+  movements: Movement[]
+  getProduct: (id:number) => Product | undefined
+}) {
+  const pending = requests.filter(request => request.status === 'PENDING')
+  const approved = requests.filter(request => request.status === 'APPROVED')
+  const rejected = requests.filter(request => request.status === 'DECLINED')
+  const recentMovements = [...movements].sort((a,b) => b.id-a.id).slice(0,5)
+  const recentActivity = [...requests].sort((a,b) => b.id-a.id).slice(0,8)
+  const requestLabel = (type:string) => type === 'ITEM' ? 'New item' : type === 'SUPPLIER' ? 'New supplier' : type === 'RECEIPT' ? 'Stock receipt' : type === 'ISSUE' ? 'Stock issue' : type
+  const requestDetail = (request:typeof requests[number]) => {
+    if (request.itemName) return `${request.itemName}${request.itemCode ? ` · ${request.itemCode}` : ''}`
+    const name = request.payload.name
+    if (typeof name === 'string') return name
+    if (Array.isArray(request.payload.items)) return `${request.payload.items.length} item ${request.payload.items.length === 1 ? 'line' : 'lines'}`
+    return 'Request details'
+  }
+  const dateLabel = (date:string|null) => date ? fmtDate(date.slice(0,10)) : '—'
+  const statusLabel = (status:string) => status === 'DECLINED' ? 'Rejected' : status === 'APPROVED' ? 'Approved' : 'Pending'
+
+  return <div className="member-dashboard-grid">
+    <section className="panel member-dashboard-panel" aria-labelledby="member-pending-title">
+      <div className="panel-heading"><div><h2 id="member-pending-title">Pending</h2><p>Waiting for Admin review</p></div><span className="count-chip">{pending.length}</span></div>
+      {pending.length ? <ul className="member-dashboard-list">{pending.slice(0,5).map(request=><li key={request.id}><div><b>{requestLabel(request.type)}</b><small>{requestDetail(request)} · Submitted {dateLabel(request.submittedAt)}</small></div><span className="badge warning"><i/>Pending</span></li>)}</ul> : <Empty icon="approvals" title="No pending requests" text="New submissions waiting for review will appear here."/>}
+    </section>
+    <section className="panel member-dashboard-panel" aria-labelledby="member-approval-title">
+      <div className="panel-heading"><div><h2 id="member-approval-title">Approval</h2><p>Requests approved by an Admin</p></div><span className="count-chip">{approved.length}</span></div>
+      {approved.length ? <ul className="member-dashboard-list">{approved.slice(0,5).map(request=><li key={request.id}><div><b>{requestLabel(request.type)}</b><small>{requestDetail(request)} · {request.reviewerName ? `Reviewed by ${request.reviewerName}` : 'Reviewed'} · {dateLabel(request.decisionAt)}</small></div><span className="badge good"><i/>Approved</span></li>)}</ul> : <Empty icon="approvals" title="No approvals yet" text="Approved requests will appear here."/>}
+    </section>
+    <section className="panel member-dashboard-panel" aria-labelledby="member-rejected-title">
+      <div className="panel-heading"><div><h2 id="member-rejected-title">Rejected</h2><p>Review the reason provided for each decision</p></div><span className="count-chip">{rejected.length}</span></div>
+      {rejected.length ? <ul className="member-dashboard-list member-rejected-list">{rejected.slice(0,5).map(request=><li key={request.id}><div><b>{requestLabel(request.type)} · {requestDetail(request)}</b><small>Rejected {dateLabel(request.decisionAt)}{request.reviewerName ? ` by ${request.reviewerName}` : ''}</small><p className="rejection-note"><strong>Reason:</strong> {request.note?.trim() || 'No rejection note provided.'}</p></div><span className="badge declined"><i/>Rejected</span></li>)}</ul> : <Empty icon="approvals" title="No rejected requests" text="If a request is rejected, its reason will be shown here."/>}
+    </section>
+    <section className="panel member-dashboard-panel" aria-labelledby="member-transactions-title">
+      <div className="panel-heading"><div><h2 id="member-transactions-title">My Recent Transactions</h2><p>Latest approved stockroom movements</p></div></div>
+      {recentMovements.length ? <div className="table-wrap member-transactions-table"><table><thead><tr><th>DATE</th><th>ITEM</th><th>TYPE</th><th>QTY</th><th>PARTY</th></tr></thead><tbody>{recentMovements.map(movement=><tr key={movement.id}><td>{dateLabel(movement.date)}</td><td>{getProduct(movement.productId)?.name ?? 'Inventory item'}</td><td>{movement.type === 'RECEIVED' || movement.type === 'OPENING' ? 'Received' : movement.type === 'DISPOSAL' ? 'Disposed' : 'Issued'}</td><td>{movement.type === 'RECEIVED' || movement.type === 'OPENING' ? '+' : '−'}{movement.quantity}</td><td>{movement.party}</td></tr>)}</tbody></table></div> : <Empty icon="issue" title="No transactions yet" text="Approved stock movements will appear here."/>}
+      <p className="member-data-scope">These are recent approved stockroom movements visible to your account.</p>
+    </section>
+    <section className="panel member-dashboard-panel member-activity-panel" aria-labelledby="member-activity-title">
+      <div className="panel-heading"><div><h2 id="member-activity-title">Personal activity history</h2><p>Your recent submissions and their decision history</p></div></div>
+      {recentActivity.length ? <ul className="member-dashboard-list">{recentActivity.map(request=><li key={request.id}><div><b>{requestLabel(request.type)} · {requestDetail(request)}</b><small>Submitted {dateLabel(request.submittedAt)}{request.decisionAt ? ` · Reviewed ${dateLabel(request.decisionAt)}` : ''}</small>{request.status === 'DECLINED' && <p className="rejection-note"><strong>Rejection reason:</strong> {request.note?.trim() || 'No rejection note provided.'}</p>}</div><span className={`badge ${request.status === 'APPROVED' ? 'good' : request.status === 'DECLINED' ? 'declined' : 'warning'}`}><i/>{statusLabel(request.status)}</span></li>)}</ul> : <Empty icon="audit" title="No activity yet" text="Your submitted requests and their status changes will appear here."/>}
+    </section>
+  </div>
+}
+
 function Empty({ icon, title, text, action, onAction }: { icon: IconName; title: string; text: string; action?: string; onAction?: () => void }) { return <div className="empty-state"><Icon className="empty-icon" name={icon} size={30}/><b>{title}</b><p>{text}</p>{action && <button className="button secondary" onClick={onAction}>{action}</button>}</div> }
 function Search({ value, onChange, placeholder }: { value: string; onChange: (value: string) => void; placeholder: string }) { return <label className="search-box"><Icon name="search" size={18}/><input aria-label="Search records" value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder}/>{value && <button type="button" aria-label="Clear search" onClick={() => onChange('')}><Icon name="close" size={14}/></button>}</label> }
 function ProductTable({ rows, query, setQuery, batches, onProductSelect, onArchive, canArchive=false, onEdit, canEdit=false }: { rows: (Product & { quantity: number })[]; query: string; setQuery: (value: string) => void; batches: Batch[]; onProductSelect: (item: Product) => void; onArchive?: (item:Product)=>void; canArchive?:boolean; onEdit?: (item:Product)=>void; canEdit?:boolean }) { return <><div className="toolbar"><Search value={query} onChange={setQuery} placeholder="Search item, brand, location or code..."/><span className="table-note">{rows.length} items</span></div>{rows.length ? <div className="table-wrap"><table className="items-table"><thead><tr><th>ITEM</th><th>STORE / LOCATION</th><th>BRAND</th><th>ON HAND</th><th>AVAILABLE</th><th>EXPIRED</th><th>MIN. LEVEL</th><th>STATUS</th>{(canArchive||canEdit)&&<th>ACTION</th>}</tr></thead><tbody>{rows.map((item) => { const itemBatches=batches.filter(batch=>batch.productId===item.id&&batch.quantity>0);const expired=itemBatches.filter(batch=>batch.expiry&&batch.expiry<today()).reduce((sum,batch)=>sum+batch.quantity,0);const available=item.quantity-expired;const status=expired>0?(available>0?{label:'Mixed Stock',tone:'warning'}:{label:'Expired Stock',tone:'expired'}):available===0?{label:'Out of Stock',tone:'expired'}:available<=item.minimum?{label:'Low Stock',tone:'warning'}:{label:'In Stock',tone:'good'};const ratio=item.minimum>0?Math.min(available/item.minimum,2):2;return <tr key={item.id} className="data-row-clickable" tabIndex={0} aria-label={`View ${item.name} inventory details`} onClick={()=>onProductSelect(item)} onKeyDown={event=>{if((event.key==='Enter'||event.key===' ')&&event.target===event.currentTarget){event.preventDefault();onProductSelect(item)}}}><td><div className="item-cell"><span className="item-symbol" aria-hidden="true">{item.name.slice(0, 1)}</span><div><b>{item.name}</b><small>{item.code} - {item.unit}</small></div></div></td><td>{item.storeLocation||'-'}</td><td className="muted-cell">{item.brand}</td><td><b className="quantity">{item.quantity}</b> <span className="muted-cell">{item.unit}</span></td><td><span className="inventory-quantity available-quantity">{available.toLocaleString()} Available</span></td><td><span className={`inventory-quantity expired-quantity ${expired===0?'quantity-zero':''}`}>{expired.toLocaleString()} Expired</span></td><td><div className="level-cell"><div className="level-track"><i className={available<=item.minimum?'low':''} style={{width:`${Math.max(4,ratio*50)}%`}}/></div><small>{item.minimum}</small></div></td><td><span className={`badge ${status.tone}`}><i/>{status.label}</span></td>{(canArchive||canEdit)&&<td>{canEdit&&<button type="button" className="button secondary" onClick={event=>{event.stopPropagation();onEdit?.(item)}}>Edit</button>} {canArchive&&<button type="button" className="button secondary" onClick={event=>{event.stopPropagation();onArchive?.(item)}}>Archive</button>}</td>}</tr>})}</tbody></table></div> : <Empty icon="search" title="No items found" text="Try another search or add an item to the catalogue."/>}</> }
 function MovementTable({ rows, getProduct, empty, showBatch = false, onRecordSelect }: { rows: Movement[]; getProduct: (id: number) => Product | undefined; empty: string; showBatch?: boolean; onRecordSelect: (row: Movement) => void }) {
-  return rows.length ? <div className="table-wrap"><table><thead><tr><th>DATE</th><th>ITEM</th>{showBatch && <th>BATCH</th>}<th>TYPE</th><th>QTY</th><th>RECEIVED FROM / ISSUED TO</th><th>ITEM BALANCE</th></tr></thead><tbody>{rows.map((row) => { const product = getProduct(row.productId),opening=row.reference.startsWith('OPENING:'); return <tr key={row.id} className="data-row-clickable" tabIndex={0} aria-label={`View ${opening?'opening balance':row.type.toLowerCase()} record ${row.id} for ${product?.name ?? 'unknown item'}`} onClick={()=>onRecordSelect(row)} onKeyDown={event=>{if((event.key==='Enter'||event.key===' ')&&event.target===event.currentTarget){event.preventDefault();onRecordSelect(row)}}}><td className="muted-cell date-cell">{fmtDate(row.date)}</td><td><div className="table-item"><b>{product?.name ?? 'Unknown item'}</b><small>{product?.code}</small></div></td>{showBatch && <td className="batch-code">{row.batchId}</td>}<td><span className={`movement-badge ${row.type === 'RECEIVED' ? 'received' : row.type==='DISPOSAL'?'declined':'issued'}`}><i/>{opening?'Opening balance':row.type === 'RECEIVED' ? 'Received' : row.type==='DISPOSAL'?'Disposed':'Issued'}</span></td><td className={row.type === 'RECEIVED' ? 'amount-in' : 'amount-out'}>{String.fromCharCode(0x2212)  }{row.quantity}</td><td>{row.party}</td><td className="balance-cell">{row.balance}</td></tr> })}</tbody></table></div> : <Empty icon="issue" title="No activity yet" text={empty}/> }
+  return rows.length ? <div className="table-wrap"><table><thead><tr><th>DATE</th><th>ITEM</th>{showBatch && <th>BATCH</th>}<th>TYPE</th><th>QTY</th><th>RECEIVED FROM / ISSUED TO</th><th>ITEM BALANCE</th></tr></thead><tbody>{rows.map((row) => { const product = getProduct(row.productId),opening=row.reference.startsWith('OPENING:'); const signedQty = row.type === "RECEIVED" ? `+${row.quantity}` : `-${row.quantity}`; return <tr key={row.id} className="data-row-clickable" tabIndex={0} aria-label={`View ${opening?'opening balance':row.type.toLowerCase()} record ${row.id} for ${product?.name ?? 'unknown item'}`} onClick={()=>onRecordSelect(row)} onKeyDown={event=>{if((event.key==='Enter'||event.key===' ')&&event.target===event.currentTarget){event.preventDefault();onRecordSelect(row)}}}><td className="muted-cell date-cell">{fmtDate(row.date)}</td><td><div className="table-item"><b>{product?.name ?? 'Unknown item'}</b><small>{product?.code}</small></div></td>{showBatch && <td className="batch-code">{row.batchId}</td>}<td><span className={`movement-badge ${row.type === 'RECEIVED' ? 'received' : row.type==='DISPOSAL'?'declined':'issued'}`}><i/>{opening?'Opening balance':row.type === 'RECEIVED' ? 'Received' : row.type==='DISPOSAL'?'Disposed':'Issued'}</span></td><td className={row.type === 'RECEIVED' ? 'amount-in' : 'amount-out'}>{signedQty}</td><td>{row.party}</td><td className="balance-cell">{row.balance}</td></tr> })}</tbody></table></div> : <Empty icon="issue" title="No activity yet" text={empty}/> }
 
 export default App
