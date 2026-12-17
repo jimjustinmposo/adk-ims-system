@@ -30,7 +30,17 @@ const nav: { id: View; label: string; icon: IconName }[] = [
 ]
 const pageTitle: Record<View, string> = { dashboard: 'Overview', items: 'Item catalogue', suppliers: 'Suppliers', restock: 'Receive stock', issue: 'Issue stock', reports: 'Stock reports', access: 'Create Member account', audit: 'Trail logs', approvals: 'Requests', expired: 'Expired Items' }
 const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dubai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
-const fmtDate = (date: string) => new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Dubai', day: '2-digit', month: '2-digit', year: 'numeric' }).format(new Date(`${date}T12:00:00Z`)).replaceAll('/', '-')
+const fmtDate = (date: string | null | undefined) => {
+  if (typeof date !== 'string' || !date.trim()) return '—'
+  const value = date.trim()
+  const dateOnly = value.match(/^(\d{4})-(\d{2})-(\d{2})$/)
+  const parsed = dateOnly
+    ? new Date(Date.UTC(Number(dateOnly[1]), Number(dateOnly[2]) - 1, Number(dateOnly[3]), 12))
+    : new Date(value)
+  if (Number.isNaN(parsed.getTime())) return '—'
+  if (dateOnly && (parsed.getUTCFullYear() !== Number(dateOnly[1]) || parsed.getUTCMonth() !== Number(dateOnly[2]) - 1 || parsed.getUTCDate() !== Number(dateOnly[3]))) return '—'
+  return new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Dubai', day: '2-digit', month: '2-digit', year: 'numeric' }).format(parsed).replaceAll('/', '-')
+}
 const normalizeItemName = (value:string) => value.toLocaleLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g,'').replace(/[^\p{L}\p{N}]+/gu,' ').trim()
 function parseBulkExpiry(value:string):string|null {
   const text=value.trim()
