@@ -149,6 +149,8 @@ function App() {
   const [memberForm, setMemberForm] = useState({ displayName: '', email: '', password: '' })
   const [members, setMembers] = useState<{id:number;displayName:string;email:string;active:boolean;archivedAt:string|null;createdAt:string}[]>([])
   const [auditEvents, setAuditEvents] = useState<{id:number;actorName:string;eventType:string;targetType:string;targetId:number|null;summary:string;createdAt:string}[]>([])
+  const [auditLoading, setAuditLoading] = useState(false)
+  const [auditError, setAuditError] = useState('')
   const [memberBusy, setMemberBusy] = useState(false)
   const [requests, setRequests] = useState<{id:number;requesterName:string;type:string;status:string;revision:number;payload:Record<string,unknown>;itemName:string|null;itemCode:string|null;itemUnit:string|null;submittedAt:string;reviewerName:string|null;decision:string|null;note:string|null;decisionAt:string|null}[]>([])
   const [selectedRequestIds, setSelectedRequestIds] = useState<Set<number>>(() => new Set())
@@ -939,10 +941,19 @@ function App() {
   }
 
   async function loadAuditEvents() {
-    const response=await apiFetch('/api/audit-events?limit=100')
-    const result=await response.json() as {events?:typeof auditEvents;error?:{message?:string}}
-    if(!response.ok)throw new Error(result.error?.message??'Could not load trail logs.')
-    setAuditEvents(result.events??[])
+    setAuditLoading(true)
+    setAuditError('')
+    try {
+      const response=await apiFetch('/api/audit-events?limit=100')
+      const result=await response.json() as {events?:unknown;error?:{message?:string}}
+      if(!response.ok)throw new Error(result.error?.message??'Could not load trail logs.')
+      if(!Array.isArray(result.events))throw new Error('The audit log service returned an invalid response.')
+      setAuditEvents(result.events as typeof auditEvents)
+    } catch(error) {
+      setAuditError(error instanceof Error?error.message:'Could not load trail logs.')
+    } finally {
+      setAuditLoading(false)
+    }
   }
 
   async function loadDisposals() {
@@ -1080,7 +1091,7 @@ function App() {
       {mobileMenuOpen && <button type="button" className="mobile-menu-backdrop" aria-label="Close navigation menu" onClick={()=>setMobileMenuOpen(false)}/>}
       <section className="page-content">
         <div className="page-heading"><div><div className="eyebrow">INVENTORY MANAGEMENT <span>-</span> STOCKROOM A</div><h1>{pageTitle[view]}</h1><p>{view === 'dashboard' ? (account.role === 'MEMBER' ? 'Your requests, decisions, transactions, and personal activity.' : 'A clear view of what is on hand, moving, and nearing expiry.') : view === 'items' ? 'Your item master and current available quantities.' : view==='expired'?'Review expired batches and record auditable disposals.':view === 'restock' ? 'Record incoming goods and create a traceable stock batch.' : view === 'issue' ? 'Issue stock using earliest eligible expiry first.' : view==='approvals'?'Review pending requests or check the status of your submissions.':'Review movement history and export inventory data.'}</p></div><div className="heading-actions">{view === 'dashboard' && account.role === 'ADMIN' && <button className="button secondary" onClick={() => setView('reports')}><Icon name="external-link" size={15}/>&nbsp; View reports</button>}{view === 'items' && <button className="button primary" onClick={() => { setEditingItemId(null); setItemForm({code:'',name:'',unit:'',brand:'',minimum:'0',storeLocation:'',openingBalance:'0'}); setItemCodeStatus('idle'); openItemDialog() }}><Icon name="add" size={15}/>&nbsp; Add item</button>}{view === 'restock' && <span className="status-pill"><span className="green-dot"/>Receiving open</span>}{account.role==='ADMIN'&&<button type="button" className="icon-button notification-button" aria-label="Enable desktop notifications for new requests" title="Enable desktop notifications for new requests" onClick={()=>{if('Notification'in window)void Notification.requestPermission();else setMessage('Desktop notifications are not supported in this browser.')}}><Icon name="notifications" size={20}/>{pendingRequestCount>0&&<i/>}</button>}</div></div>
-        {loading ? <div className="loading"><span className="spinner"/>Loading local inventory...</div> : !ready ? <div className="empty-state"><Icon className="empty-icon" name="database" size={34}/><b>Local database is unavailable</b><p>Initialize the local D1 database, then try again.</p><button className="button secondary" onClick={() => void loadInventory()}>Retry</button></div> : <>
+         {view==='audit'&&account.role==='ADMIN' ? <section className="panel stock-panel"><div className="panel-heading"><div><h2>Audit events</h2><p>Review recorded account and inventory changes.</p></div><button type="button" className="button secondary" disabled={auditLoading} onClick={()=>void loadAuditEvents()}>{auditLoading?'Refreshing...':'Refresh logs'}</button></div>{auditLoading?<div className="loading" role="status"><span className="spinner"/>Loading audit logs...</div>:auditError?<div className="empty-state" role="alert"><b>Could not load audit logs</b><p>{auditError}</p><button type="button" className="button secondary" onClick={()=>void loadAuditEvents()}>Retry</button></div>:auditEvents.length?<div className="table-wrap"><table><thead><tr><th>DATE</th><th>ACTOR</th><th>EVENT</th><th>TARGET</th><th>SUMMARY</th></tr></thead><tbody>{auditEvents.map(event=><tr key={event.id}><td className="muted-cell date-cell">{fmtDate(event.createdAt)}</td><td>{event.actorName}</td><td>{event.eventType}</td><td>{event.targetType}{event.targetId===null?'':` #${event.targetId}`}</td><td>{event.summary}</td></tr>)}</tbody></table></div>:<Empty icon="audit" title="No audit events yet" text="Recorded changes will appear here."/>}</section> : loading ? <div className="loading"><span className="spinner"/>Loading local inventory...</div> : !ready ? <div className="empty-state"><Icon className="empty-icon" name="database" size={34}/><b>Local database is unavailable</b><p>Initialize the local D1 database, then try again.</p><button className="button secondary" onClick={() => void loadInventory()}>Retry</button></div> : <>
           {view === 'dashboard' && account.role === 'MEMBER' && <MemberDashboard requests={requests} movements={data.movements} getProduct={getProduct} />}
           {view === 'dashboard' && account.role === 'ADMIN' && <>
             <section className="panel location-overview-panel"><div className="panel-heading"><div><h2>Store / location inventory</h2><p>{locationRecordCounts.length} assigned locations · item counts, not stock units</p></div><button type="button" className="button secondary" onClick={()=>openLocationInventory('')}>View checklist</button></div>{locationRecordCounts.length?<div className="location-overview-list">{locationRecordCounts.map(({location,count})=><button type="button" className="location-overview-row" key={location} onClick={()=>openLocationInventory(location)}><span>{location}</span><strong>{count} {count===1?'item':'items'}</strong><Icon name="chevron-right" size={16}/></button>)}</div>:<Empty icon="items" title="No locations assigned" text="Active item records with a store/location will appear here."/>}</section>
