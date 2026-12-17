@@ -87,6 +87,8 @@ function App() {
   const [loading, setLoading] = useState(true)
   const [message, setMessageText] = useState('')
   const [messageTone, setMessageTone] = useState<AlertModalTone>('success')
+  const [transactionProcessing, setTransactionProcessing] = useState(false)
+  const processingDialogRef = useRef<HTMLElement>(null)
   const [confirmation, setConfirmation] = useState<{title:string;message:string;confirmLabel:string;onConfirm:()=>void}|null>(null)
   function setMessage(text:string) {
     const normalized=text.toLowerCase()
@@ -184,6 +186,45 @@ function App() {
     return key
   }
   function completeSubmission(form:string) { submissionKeys.current.delete(form) }
+  function transactionTimeoutSignal() { return AbortSignal.timeout(120_000) }
+  function transactionErrorMessage(error:unknown,fallback:string) {
+    return error instanceof DOMException && error.name==='TimeoutError'
+      ? 'The request timed out before its result could be confirmed. Check the transaction history before retrying.'
+      : error instanceof Error ? error.message : fallback
+  }
+
+  useEffect(() => {
+    if (!transactionProcessing) return
+    const previousOverflow = document.body.style.overflow
+    const inertStates = Array.from(document.body.children).map(element => ({
+      element: element as HTMLElement,
+      inert: (element as HTMLElement).inert,
+    })).filter(({ element }) => !element.classList.contains('transaction-processing-backdrop'))
+    for (const { element } of inertStates) element.inert = true
+    document.body.style.overflow = 'hidden'
+    processingDialogRef.current?.focus()
+
+    const blockInput = (event: Event) => {
+      event.preventDefault()
+      event.stopImmediatePropagation()
+    }
+    const blockKeyboard = (event: KeyboardEvent) => {
+      blockInput(event)
+      processingDialogRef.current?.focus()
+    }
+    document.addEventListener('keydown', blockKeyboard, true)
+    document.addEventListener('keyup', blockInput, true)
+    document.addEventListener('wheel', blockInput, { capture: true, passive: false })
+    document.addEventListener('touchmove', blockInput, { capture: true, passive: false })
+    return () => {
+      document.removeEventListener('keydown', blockKeyboard, true)
+      document.removeEventListener('keyup', blockInput, true)
+      document.removeEventListener('wheel', blockInput, true)
+      document.removeEventListener('touchmove', blockInput, true)
+      for (const { element, inert } of inertStates) element.inert = inert
+      document.body.style.overflow = previousOverflow
+    }
+  }, [transactionProcessing])
 
   function playScanSound() {
     try {
@@ -803,19 +844,20 @@ function App() {
     if (!receiveParty.trim()||!lines.length||lines.some(line=>!getProduct(line.productId)||!Number.isSafeInteger(line.quantity)||line.quantity<1)) { setMessage('Complete the shared supplier/source fields and each item and quantity.'); endSubmission('receipt'); return }
     const payload={items:lines,supplierId:receiveSupplier?Number(receiveSupplier):null,supplierBatch,party:receiveParty,reference:receiptReference}
     const key=submissionKey('receipt',payload)
+    setTransactionProcessing(true)
     try {
       if(account.role==='MEMBER') {
         await submitRequest('RECEIPT',payload,key)
         setReceiptReview({supplier:data.suppliers.find(s=>s.id===Number(receiveSupplier))?.name??'',receivedFrom:receiveParty,supplierBatch,receivingReference:receiptReference,batches:[],lines:lines.map(line=>{const product=getProduct(line.productId);return{name:product?.name??'Item',code:product?.code??'',unit:product?.unit??'',quantity:line.quantity,expiry:line.expiry?new Intl.DateTimeFormat('en-US',{month:'numeric',day:'numeric',year:'numeric',timeZone:'UTC'}).format(new Date(line.expiry+'T12:00:00Z')):'No expiration date'}})})
         setMessage('Receipt request submitted for Admin review; inventory is unchanged until approval.')
       }
-      else { const response=await apiFetch('/api/receipts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...payload,date:today(),idempotencyKey:key})});const result=await response.json() as {batches?:string[];error?:{message?:string}};if(!response.ok)throw new Error(result.error?.message??'Receipt could not be saved.')
+      else { const response=await apiFetch('/api/receipts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...payload,date:today(),idempotencyKey:key}),signal:transactionTimeoutSignal()});const result=await response.json() as {batches?:string[];error?:{message?:string}};if(!response.ok)throw new Error(result.error?.message??'Receipt could not be saved.')
       setReceiptReview({supplier:data.suppliers.find(s=>s.id===Number(receiveSupplier))?.name??'',receivedFrom:receiveParty,supplierBatch,receivingReference:receiptReference,batches:result.batches??[],lines:lines.map(line=>{const product=getProduct(line.productId);return{name:product?.name??'Item',code:product?.code??'',unit:product?.unit??'',quantity:line.quantity,expiry:line.expiry?new Intl.DateTimeFormat('en-US',{month:'numeric',day:'numeric',year:'numeric',timeZone:'UTC'}).format(new Date(line.expiry+'T12:00:00Z')):'No expiration date'}})})
       setMessage(`Received ${lines.length} item ${lines.length===1?'line':'lines'} into batch ${result.batches?.join(', ')??'new batches'}.`)
-      void loadInventory()
+      await loadInventory()
       }
-    } catch (error) { setMessage(error instanceof Error ? error.message : 'Receipt could not be saved.'); return }
-    finally { endSubmission('receipt') }
+    } catch (error) { setMessageTone('error'); setMessage(transactionErrorMessage(error,'Receipt could not be saved.')); return }
+    finally { setTransactionProcessing(false); endSubmission('receipt') }
     completeSubmission('receipt')
     setReceiptItems([{productId:'',quantity:'',expiry:''}]);setSupplierBatch('');setReceiveParty('');setReceiveSupplier('');setReceiptReference('')
   }
@@ -829,16 +871,17 @@ function App() {
     for(const line of lines)requestedByProduct.set(line.productId,(requestedByProduct.get(line.productId)??0)+line.quantity)
     for(const [productId,quantity] of requestedByProduct){const product=getProduct(productId);const dated=data.batches.filter(batch=>batch.productId===productId&&batch.quantity>0&&batch.expiry&&batch.expiry>=today()).reduce((sum,batch)=>sum+batch.quantity,0);const opening=data.batches.filter(batch=>batch.productId===productId&&batch.quantity>0&&!batch.expiry).reduce((sum,batch)=>sum+batch.quantity,0);const available=dated+opening;if(quantity>available){setMessageTone('warning');setMessage(`Cannot submit issue: only ${available} eligible ${product?.unit??'units'} of ${product?.name??'this item'} are available across its issue lines.`);endSubmission('issue');return}}
     const payload={items:lines,party:issueParty,reference:issueReference},key=submissionKey('issue',payload)
+    setTransactionProcessing(true)
     try {
       if(account.role==='MEMBER') { await submitRequest('ISSUE',payload,key);setMessage('Issue request submitted for Admin review; inventory is unchanged until approval.') }
       else {
-      const response = await apiFetch('/api/issues', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...payload, date: today(), idempotencyKey: key }) })
+      const response = await apiFetch('/api/issues', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...payload, date: today(), idempotencyKey: key }), signal: transactionTimeoutSignal() })
       const result = await response.json() as { error?: { message?: string } }
       if (!response.ok) throw new Error(result.error?.message ?? 'Issue could not be saved.')
       await loadInventory()
       }
-    } catch (error) { setMessageTone('error'); setMessage(error instanceof Error ? error.message : 'Issue could not be saved.'); return }
-    finally { endSubmission('issue') }
+    } catch (error) { setMessageTone('error'); setMessage(transactionErrorMessage(error,'Issue could not be saved.')); return }
+    finally { setTransactionProcessing(false); endSubmission('issue') }
     completeSubmission('issue')
     setIssueItems([{productId:'',quantity:''}]); setIssueParty(''); setIssueReference('')
     if(account.role==='ADMIN')setMessage(`Issued ${lines.length} item ${lines.length===1?'line':'lines'} using earliest eligible expiry first.`)
@@ -997,19 +1040,24 @@ function App() {
     try{
       setDisposalBusy(false)
       const batch = disposalBatch
+      const payload={batchId:batch.id,quantity,reason:disposalForm.reason.toUpperCase().replaceAll(' ','_'),notes:disposalForm.notes,disposalDate:disposalForm.date}
+      const key=submissionKey('disposal',payload)
       setConfirmation({title:'Confirm stock disposal',message:`Dispose ${quantity} ${getProduct(batch.productId)?.unit??'units'} from expired batch ${batch.batchId}? This action is permanent and will remain in audit history.`,confirmLabel:'Dispose stock',onConfirm:async()=>{
       setConfirmation(null)
+      if(!beginSubmission('disposal'))return
       setDisposalBusy(true)
+      setTransactionProcessing(true)
       try {
-        const response=await apiFetch('/api/disposals',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({batchId:batch.id,quantity,reason:disposalForm.reason.toUpperCase().replaceAll(' ','_'),notes:disposalForm.notes,disposalDate:disposalForm.date,idempotencyKey:crypto.randomUUID()})})
+        const response=await apiFetch('/api/disposals',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...payload,idempotencyKey:key}),signal:transactionTimeoutSignal()})
       const result=await response.json() as {error?:{message?:string}}
       if(!response.ok)throw new Error(result.error?.message??'Could not record disposal.')
       await Promise.all([loadInventory(),loadDisposals()])
       setDisposalBatch(null)
       setDisposalForm({quantity:'',reason:'Expired',notes:'',date:today()})
+      completeSubmission('disposal')
       setMessage(`Disposed ${quantity} ${getProduct(batch.productId)?.unit??'units'} from batch ${batch.batchId}. Remaining expired stock: ${Math.max(0,batch.quantity-quantity)}.`)
-      }catch(error){setMessage(error instanceof Error?error.message:'Could not record disposal.')}
-      finally{setDisposalBusy(false)}
+      }catch(error){setMessageTone('error');setMessage(transactionErrorMessage(error,'Could not record disposal.'))}
+      finally{setTransactionProcessing(false);endSubmission('disposal');setDisposalBusy(false)}
     }})
     }catch(error){setMessage(error instanceof Error?error.message:'Could not record disposal.')}
   }
@@ -1269,6 +1317,7 @@ function App() {
     {scanTarget && scanTarget.type!=='new-item' && <div className="scanner-backdrop" onMouseDown={event=>{if(event.target===event.currentTarget)closeScanner()}}><section className="scanner-dialog" role="dialog" aria-modal="true" aria-labelledby="scanner-title" aria-describedby="scanner-help"><div className="scanner-header"><div><h2 id="scanner-title">Scan item barcode</h2><p id="scanner-help">Center the product barcode in the camera view. Keep it steady and close enough for the lines and digits to look sharp.</p></div><button type="button" className="scanner-close" aria-label="Close scanner" onClick={closeScanner}><Icon name="close" size={17}/></button></div><video ref={scanVideo} className="scanner-video" muted playsInline aria-label="Live barcode camera preview"/><p className="scanner-feedback" role="status">{scanError || (scanStarting?'Starting barcode scanner...':scanActive?'Scanner is on. Center the barcode and hold steady.':'Scanner is off. Tap Start scanning below.')}</p><div className="scanner-actions">{scanError.startsWith('No item matches barcode')&&<button type="button" className="button primary" onClick={addItemFromScanner}>Add this item</button>}<button type="button" className="button secondary" onClick={closeScanner}>Close scanner</button><button type="button" className="button primary" disabled={scanStarting || scanActive} onClick={()=>void startScanner()}>{scanStarting?'Starting...':scanActive?'Scanning...':'Start scanning'}</button></div></section></div>}
     {message && <AlertModal message={message} tone={messageTone} onClose={closeMessage}/>}
     {confirmation && !message && <AlertModal title={confirmation.title} message={confirmation.message} tone="warning" confirmLabel={confirmation.confirmLabel} cancelLabel="Cancel" onClose={()=>setConfirmation(null)} onConfirm={confirmation.onConfirm}/>}
+     {transactionProcessing && createPortal(<div className="transaction-processing-backdrop" role="presentation" onMouseDown={event=>event.preventDefault()} onClick={event=>event.preventDefault()}><section ref={processingDialogRef} className="transaction-processing-dialog" role="dialog" aria-modal="true" aria-labelledby="transaction-processing-title" aria-describedby="transaction-processing-description" aria-busy="true" tabIndex={-1}><span className="transaction-processing-spinner" aria-hidden="true"/><h2 id="transaction-processing-title">Processing transaction</h2><p id="transaction-processing-description" role="status" aria-live="assertive">Processing your request. Please wait...</p></section></div>, document.body)}
   </div>}</>
 }
 
