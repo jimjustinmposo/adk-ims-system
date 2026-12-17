@@ -809,9 +809,17 @@ function App() {
       if(!/^\d+$/.test(rawQuantity)||!Number.isSafeInteger(Number(rawQuantity))||Number(rawQuantity)<1)return{source,productId:'',quantity:rawQuantity,expiry:expiry||'',suggestionId:'',suggestionIds:[],error:'Quantity must be a positive whole number.'}
       const normalized=normalizeItemName(productName).replaceAll(' ','')
       const exact=data.products.find(product=>normalizeItemName(product.name).replaceAll(' ','')===normalized||normalizeItemName(product.code).replaceAll(' ','')===normalized)
-      const matches=data.products.map(product=>({product,distance:Math.min(itemNameSimilarityDistance(productName,product.name),itemNameSimilarityDistance(productName,product.code))})).sort((a,b)=>a.distance-b.distance||a.product.name.localeCompare(b.product.name))
+      const normalizedWords=normalizeItemName(productName).split(' ').filter(Boolean)
+      const matches=data.products.map(product=>{
+        const candidateName=normalizeItemName(product.name),candidateCode=normalizeItemName(product.code)
+        const nameStartsWith=normalizedWords.length>0&&normalizedWords.every(word=>candidateName.split(' ').some(candidateWord=>candidateWord.startsWith(word)))
+        const nameContains=normalizedWords.length>0&&normalizedWords.every(word=>candidateName.includes(word))
+        const codeStartsWith=normalizedWords.length>0&&normalizedWords.every(word=>candidateCode.includes(word))
+        const distance=Math.min(itemNameSimilarityDistance(productName,product.name),itemNameSimilarityDistance(productName,product.code))
+        return{product,distance,rank:nameStartsWith?0:nameContains?1:codeStartsWith?2:isCloseItemNameMatch(productName,product.name)||isCloseItemNameMatch(productName,product.code)?3:4}
+      }).filter(match=>match.rank<4).sort((a,b)=>a.rank-b.rank||a.distance-b.distance||a.product.name.localeCompare(b.product.name))
       const product=exact
-      if(!product){const suggestions=matches.filter(match=>isCloseItemNameMatch(productName,match.product.name)||isCloseItemNameMatch(productName,match.product.code)).slice(0,3).map(match=>String(match.product.id));const suggestion=suggestions.length?data.products.find(item=>item.id===Number(suggestions[0])):undefined;return{source,productId:'',quantity:rawQuantity,expiry:expiry||'',suggestionId:suggestions[0]??'',suggestionIds:suggestions,error:suggestion?`Suggested match: ${suggestion.name}. Select a match to confirm it.`:'No close inventory item match. Select an item to resolve this line.'}}
+      if(!product){const suggestions=matches.slice(0,5).map(match=>String(match.product.id));const suggestion=suggestions.length?data.products.find(item=>item.id===Number(suggestions[0])):undefined;return{source,productId:'',quantity:rawQuantity,expiry:expiry||'',suggestionId:suggestions[0]??'',suggestionIds:suggestions,error:suggestion?`Suggested matches found. Select the correct item to confirm.`:'No close inventory item match. Correct the item name and analyze again.'}}
       const eligible=data.batches.filter(batch=>batch.productId===product.id&&batch.quantity>0&&(!batch.expiry||batch.expiry>=today())).reduce((sum,batch)=>sum+batch.quantity,0)
       const issueError=kind==='ISSUE'&&Number(rawQuantity)>eligible?`Only ${eligible} eligible ${product.unit} currently available.`:''
       return{source,productId:String(product.id),quantity:rawQuantity,expiry:expiry||'',suggestionId:'',suggestionIds:[],error:issueError}
