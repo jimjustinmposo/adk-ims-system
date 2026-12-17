@@ -14,7 +14,7 @@ type Supplier = { id: number; name: string; contactPerson: string; contactNumber
 type InventoryData = { products: Product[]; batches: Batch[]; movements: Movement[]; suppliers: Supplier[] }
 type ReportDialogState = { type: 'PHYSICAL_COUNT' | 'STOCK_ISSUED'; location: string }
 type LocationInventoryDialogState = { location: string }
-type BulkEntryRow = { source:string; productId:string; quantity:string; expiry?:string; suggestionId:string; error:string }
+type BulkEntryRow = { source:string; productId:string; quantity:string; expiry?:string; suggestionId:string; suggestionIds:string[]; error:string }
 type ScanTarget = { type: 'receipt'; lineIndex: number } | { type: 'issue' } | { type: 'new-item' }
 
 const nav: { id: View; label: string; icon: IconName }[] = [
@@ -65,6 +65,16 @@ function itemNameDistance(left:string,right:string) {
     for(let j=1;j<=b.length;j++){const above=previous[j];previous[j]=Math.min(previous[j]+1,previous[j-1]+1,diagonal+(a[i-1]===b[j-1]?0:1));diagonal=above}
   }
   return previous[b.length]/Math.max(a.length,b.length)
+}
+function itemNameSimilarityDistance(left:string,right:string) {
+  const normalizedLeft=normalizeItemName(left),normalizedRight=normalizeItemName(right)
+  if(!normalizedLeft||!normalizedRight)return 1
+  return Math.min(itemNameDistance(normalizedLeft,normalizedRight),itemNameDistance(normalizedLeft.replaceAll(' ',''),normalizedRight.replaceAll(' ','')))
+}
+function isCloseItemNameMatch(left:string,right:string) {
+  const length=Math.max(normalizeItemName(left).replaceAll(' ','').length,normalizeItemName(right).replaceAll(' ','').length)
+  const maxDistance=length<=5?1:2
+  return itemNameSimilarityDistance(left,right)<=maxDistance/length
 }
 
 function App() {
@@ -789,22 +799,22 @@ function App() {
     const analyzed=lines.map(source=>{
       const datedMatch=source.match(/^(.+?)\s+-\s+(\d+)\s+-\s+(.+)$/)
       const simpleMatch=source.match(/^(.*?)\s+(\S+)\s*$/)
-      if(kind==='ISSUE'&&datedMatch)return{source,productId:'',quantity:datedMatch[2],suggestionId:'',error:'Expiry dates are only used for stock receipts.'}
+      if(kind==='ISSUE'&&datedMatch)return{source,productId:'',quantity:datedMatch[2],suggestionId:'',suggestionIds:[],error:'Expiry dates are only used for stock receipts.'}
       const match=kind==='RECEIPT'&&datedMatch?datedMatch:simpleMatch
-      if(!match)return{source,productId:'',quantity:'',suggestionId:'',error:kind==='RECEIPT'?'Use “item - quantity - expiry date”, for example Hotdog - 5 - 12.12.28, or “item quantity”.':'Use “item name quantity”, for example Hotdog 5.'}
+      if(!match)return{source,productId:'',quantity:'',suggestionId:'',suggestionIds:[],error:kind==='RECEIPT'?'Use “item - quantity - expiry date”, for example Hotdog - 5 - 12.12.28, or “item quantity”.':'Use “item name quantity”, for example Hotdog 5.'}
       const rawName=match[1].trim(),rawQuantity=match[2].trim()
       const expiry=kind==='RECEIPT'&&datedMatch?parseBulkExpiry(datedMatch[3]):''
-      if(kind==='RECEIPT'&&datedMatch&&!expiry)return{source,productId:'',quantity:rawQuantity,expiry:'',suggestionId:'',error:'Enter a valid expiry date in MM.DD.YY format, such as 12.12.28.'}
+      if(kind==='RECEIPT'&&datedMatch&&!expiry)return{source,productId:'',quantity:rawQuantity,expiry:'',suggestionId:'',suggestionIds:[],error:'Enter a valid expiry date in MM.DD.YY format, such as 12.12.28.'}
       const productName=rawName.trim()
-      if(!/^\d+$/.test(rawQuantity)||!Number.isSafeInteger(Number(rawQuantity))||Number(rawQuantity)<1)return{source,productId:'',quantity:rawQuantity,expiry:expiry||'',suggestionId:'',error:'Quantity must be a positive whole number.'}
-      const normalized=normalizeItemName(productName)
-      const exact=data.products.find(product=>normalizeItemName(product.name)===normalized||normalizeItemName(product.code)===normalized)
-      const matches=data.products.map(product=>({product,distance:Math.min(itemNameDistance(productName,product.name),itemNameDistance(productName,product.code))})).sort((a,b)=>a.distance-b.distance||a.product.name.localeCompare(b.product.name))
+      if(!/^\d+$/.test(rawQuantity)||!Number.isSafeInteger(Number(rawQuantity))||Number(rawQuantity)<1)return{source,productId:'',quantity:rawQuantity,expiry:expiry||'',suggestionId:'',suggestionIds:[],error:'Quantity must be a positive whole number.'}
+      const normalized=normalizeItemName(productName).replaceAll(' ','')
+      const exact=data.products.find(product=>normalizeItemName(product.name).replaceAll(' ','')===normalized||normalizeItemName(product.code).replaceAll(' ','')===normalized)
+      const matches=data.products.map(product=>({product,distance:Math.min(itemNameSimilarityDistance(productName,product.name),itemNameSimilarityDistance(productName,product.code))})).sort((a,b)=>a.distance-b.distance||a.product.name.localeCompare(b.product.name))
       const product=exact
-      if(!product){const suggestion=matches[0]?.distance<=0.5?matches[0].product:undefined;return{source,productId:'',quantity:rawQuantity,expiry:expiry||'',suggestionId:suggestion?String(suggestion.id):'',error:suggestion?`Possible match: ${suggestion.name}. Confirm or choose the correct item.`:'No close inventory item match. Select an item to resolve this line.'}}
+      if(!product){const suggestions=matches.filter(match=>isCloseItemNameMatch(productName,match.product.name)||isCloseItemNameMatch(productName,match.product.code)).slice(0,3).map(match=>String(match.product.id));const suggestion=suggestions.length?data.products.find(item=>item.id===Number(suggestions[0])):undefined;return{source,productId:'',quantity:rawQuantity,expiry:expiry||'',suggestionId:suggestions[0]??'',suggestionIds:suggestions,error:suggestion?`Suggested match: ${suggestion.name}. Select a match to confirm it.`:'No close inventory item match. Select an item to resolve this line.'}}
       const eligible=data.batches.filter(batch=>batch.productId===product.id&&batch.quantity>0&&(!batch.expiry||batch.expiry>=today())).reduce((sum,batch)=>sum+batch.quantity,0)
       const issueError=kind==='ISSUE'&&Number(rawQuantity)>eligible?`Only ${eligible} eligible ${product.unit} currently available.`:''
-      return{source,productId:String(product.id),quantity:rawQuantity,expiry:expiry||'',suggestionId:'',error:issueError}
+      return{source,productId:String(product.id),quantity:rawQuantity,expiry:expiry||'',suggestionId:'',suggestionIds:[],error:issueError}
     })
     if(kind!=='ISSUE')return analyzed
     const requested=new Map<number,number>()
@@ -1347,7 +1357,7 @@ function SearchableSelect({ ariaLabel, value, options, onChange, placeholder = '
 }
 function BulkEntryPreview({rows,products,kind,onChoose,onApply}:{rows:BulkEntryRow[];products:Product[];kind:'ISSUE'|'RECEIPT';onChoose:(index:number,id:string)=>void;onApply:()=>void}) {
   const canApply=rows.length>0&&rows.every(row=>row.productId&&!row.error&&Number.isSafeInteger(Number(row.quantity))&&Number(row.quantity)>0)
-  return <div className="bulk-preview" aria-live="polite"><div className="bulk-preview-scroll"><table><thead><tr><th>Item</th><th>Quantity</th>{kind==='RECEIPT'&&<th>Expiry date (MM.DD.YY)</th>}<th>Status</th></tr></thead><tbody>{rows.map((row,index)=>{const product=products.find(item=>item.id===Number(row.productId));const expiryDisplay=row.expiry?`${row.expiry.slice(5,7)}.${row.expiry.slice(8,10)}.${row.expiry.slice(2,4)}`:'';return <tr key={`${row.source}-${index}`} className={row.error?'bulk-row-error':''}><td>{product?`${product.name} (${product.code})`:row.source}{row.suggestionId&&<select aria-label={`Suggested item for line ${index+1}`} value="" onChange={event=>onChoose(index,event.target.value)}><option value="">Choose suggested item...</option>{products.map(option=><option key={option.id} value={option.id}>{option.name} - {option.code}</option>)}</select>}</td><td>{row.quantity}</td>{kind==='RECEIPT'&&<td>{expiryDisplay||'-'}</td>}<td>{row.error||'Matched'}</td></tr>})}</tbody></table></div><button type="button" className="button primary bulk-apply" disabled={!canApply} onClick={onApply}>Approve &amp; use these lines</button><small>Approval only fills the existing form. Review its details and submit normally to record {kind==='ISSUE'?'the issue':'the receipt'}.</small></div>
+  return <div className="bulk-preview" aria-live="polite"><div className="bulk-preview-scroll"><table><thead><tr><th>Item</th><th>Quantity</th>{kind==='RECEIPT'&&<th>Expiry date (MM.DD.YY)</th>}<th>Status</th></tr></thead><tbody>{rows.map((row,index)=>{const product=products.find(item=>item.id===Number(row.productId));const expiryDisplay=row.expiry?`${row.expiry.slice(5,7)}.${row.expiry.slice(8,10)}.${row.expiry.slice(2,4)}`:'';const suggestions=products.filter(option=>row.suggestionIds.includes(String(option.id)));return <tr key={`${row.source}-${index}`} className={row.error?'bulk-row-error':''}><td>{product?`${product.name} (${product.code})`:row.source}<select aria-label={`${suggestions.length?'Suggested':'Select'} item for line ${index+1}`} value={row.productId} onChange={event=>onChoose(index,event.target.value)}><option value="">{suggestions.length?'Choose a suggested item...':'Select the correct inventory item...'}</option>{suggestions.map(option=><option key={`suggestion-${option.id}`} value={option.id}>{option.name} - {option.code} (suggested)</option>)}{products.filter(option=>!row.suggestionIds.includes(String(option.id))).map(option=><option key={option.id} value={option.id}>{option.name} - {option.code}</option>)}</select></td><td>{row.quantity}</td>{kind==='RECEIPT'&&<td>{expiryDisplay||'-'}</td>}<td>{row.error|| (row.suggestionIds.includes(row.productId)?'Suggested match confirmed':row.suggestionId?'Inventory item selected':'Exact match')}</td></tr>})}</tbody></table></div><button type="button" className="button primary bulk-apply" disabled={!canApply} onClick={onApply}>Approve &amp; use these lines</button><small>Approval only fills the existing form. Review its details and submit normally to record {kind==='ISSUE'?'the issue':'the receipt'}.</small></div>
 }
 function MemberDashboard({ requests, movements, getProduct }: {
   requests: { id:number; type:string; status:string; payload:Record<string,unknown>; itemName:string|null; itemCode:string|null; submittedAt:string; reviewerName:string|null; note:string|null; decisionAt:string|null }[]
