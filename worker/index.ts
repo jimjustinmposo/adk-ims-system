@@ -146,12 +146,49 @@ app.use('*',async(c,next)=>{
   if(c.req.method==='PATCH'&&c.req.path.startsWith('/api/items/')&&account.role!=='ADMIN')return fail(c,403,'ADMIN_REQUIRED','Only an Admin can archive items.')
   if(c.req.method==='POST'&&c.req.path.startsWith('/api/archived-records/')&&account.role!=='ADMIN')return fail(c,403,'ADMIN_REQUIRED','Only an Admin can restore archived records.')
   if(c.req.method==='POST'&&c.req.path==='/api/requests'&&account.role!=='MEMBER')return fail(c,403,'MEMBER_REQUIRED','Only a Member can submit approval requests.')
+  if(c.req.path.startsWith('/api/member/pinned-items')&&account.role!=='MEMBER')return fail(c,403,'MEMBER_REQUIRED','Only Members can manage their own pinned items.')
   if(c.req.method==='POST'&&c.req.path.startsWith('/api/requests/')&&c.req.path.endsWith('/revisions')&&account.role!=='MEMBER')return fail(c,403,'MEMBER_REQUIRED','Only a Member can revise a request.')
   if(c.req.method==='POST'&&c.req.path.startsWith('/api/requests/')&&!c.req.path.endsWith('/revisions')&&account.role!=='ADMIN')return fail(c,403,'ADMIN_REQUIRED','Only an Admin can review requests.')
   c.set('account',account)
   await next()
 })
 app.get('/auth/me',c=>{const a=c.get('account') as Omit<Account,'password_hash'>;return c.json({account:{id:a.id,displayName:a.display_name,email:a.email,role:a.role}})})
+app.get('/member/pinned-items',async c=>{
+  const actor=c.get('account')
+  if(actor.role!=='MEMBER')return fail(c,403,'MEMBER_REQUIRED','Only Members can view pinned items.')
+  const pins=await c.env.DB.prepare(`SELECT pin.product_id FROM member_pinned_items pin
+    JOIN access_accounts member ON member.id=pin.member_id AND member.role='MEMBER' AND member.active=1
+    JOIN products item ON item.id=pin.product_id AND item.active=1
+    WHERE pin.member_id=? ORDER BY pin.created_at DESC,pin.product_id`).bind(actor.id).all<{product_id:number}>()
+  return c.json({productIds:pins.results.map(pin=>pin.product_id)})
+})
+app.post('/member/pinned-items',async c=>{
+  const actor=c.get('account')
+  if(actor.role!=='MEMBER')return fail(c,403,'MEMBER_REQUIRED','Only Members can manage their own pinned items.')
+  const body=await getBody(c)
+  if(!body)return fail(c,400,'INVALID_JSON','Request body must be valid JSON.')
+  const productId=body.productId
+  if(!positiveInt(productId))return fail(c,400,'VALIDATION_ERROR','Provide a valid inventory item ID.')
+  try{
+    const result=await c.env.DB.prepare(`INSERT INTO member_pinned_items(member_id,product_id)
+      SELECT ?,item.id FROM products item WHERE item.id=? AND item.active=1`).bind(actor.id,productId).run()
+    if(result.meta.changes!==1)return fail(c,404,'ITEM_NOT_FOUND','Active inventory item was not found.')
+    return c.json({pinned:true,productId},201)
+  }catch(error){
+    if(error instanceof Error&&error.message.includes('UNIQUE'))return fail(c,409,'ITEM_ALREADY_PINNED','This item is already pinned to your dashboard.')
+    console.error(JSON.stringify({event:'member_pin_failed',error:error instanceof Error?error.message:'unknown'}))
+    return fail(c,500,'PIN_FAILED','Could not save this pinned item.')
+  }
+})
+app.delete('/member/pinned-items/:productId',async c=>{
+  const actor=c.get('account')
+  if(actor.role!=='MEMBER')return fail(c,403,'MEMBER_REQUIRED','Only Members can manage their own pinned items.')
+  const productId=Number(c.req.param('productId'))
+  if(!positiveInt(productId))return fail(c,400,'VALIDATION_ERROR','Inventory item ID is invalid.')
+  const result=await c.env.DB.prepare('DELETE FROM member_pinned_items WHERE member_id=? AND product_id=?').bind(actor.id,productId).run()
+  if(result.meta.changes!==1)return fail(c,404,'PIN_NOT_FOUND','This item is not pinned to your account.')
+  return c.json({unpinned:true,productId})
+})
 app.post('/auth/logout',async c=>{const token=getCookie(c,SESSION_COOKIE);if(token)await c.env.DB.prepare("UPDATE access_sessions SET revoked_at=CURRENT_TIMESTAMP WHERE token_hash=? AND revoked_at IS NULL").bind(await sessionHash(token)).run();deleteCookie(c,SESSION_COOKIE,{httpOnly:true,secure:new URL(c.req.url).protocol==='https:',sameSite:'Strict',path:'/api'});return c.json({ok:true})})
 app.get('/auth/members',async c=>{
   const account=c.get('account')
