@@ -22,16 +22,15 @@ Owner-selected Cloudflare Workers and D1, using the existing TypeScript/React/Vi
 - Single company and one stock location for MVP.
 - Quantities are whole numbers; stock issue must not create negative balances.
 - Issue allocation uses FEFO among eligible stock.
-- Admin manages Member accounts and approves or declines Member submissions.
+- Admin manages Member accounts, approves or declines configured approval-gated submissions, and monitors direct stock movements.
 - Members may post normal receipts/issues directly; approval remains for configured request types such as item requests.
-- A Member may revise and resubmit a declined request.
+- Declined requests remain read-only in Member history; prior submissions and decisions remain auditable.
 - Members may view approved inventory and reports, but cannot directly edit or delete approved records.
 - Posted movement history is not directly edited/deleted; corrections use an audited compensating flow.
 - Report dates display DD-MM-YYYY in Asia/Dubai; item and stock report exports are in scope.
 
-## Assumptions / open policy decisions
+- Planning assumptions (not implemented behavior)
 - Admin may directly perform inventory administration; only Member-originated requests require review (user clarified: “all the addition of record need to be approve or decline by admin” in response to whether Members may add items/suppliers. Resolve this apparent distinction: recommended interpretation is **all Member-submitted additions require review; Admin-originated additions may be direct**).
-- Pending issues do not reserve stock; Admin approval rechecks stock and FEFO eligibility. If unavailable then, do not partially approve or change stock.
 - Members see their own submissions only by default; self-approval policy and request visibility remain review items.
 - Define decline-note and secure account recovery policies.
 - Confirm expiry-less/expired stock policy, report date/filter details, and supported browser matrix during implementation review.

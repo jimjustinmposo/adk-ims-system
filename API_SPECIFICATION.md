@@ -45,18 +45,18 @@ Admin monitors completed receipt/issue movements through the inventory ledger an
 | Method | Path | Purpose | Access |
 |---|---|---|---|
 | POST | `/api/requests/suppliers` | Submit supplier name and optional contact person/number for review | Legacy request type; new supplier creation uses `POST /api/suppliers` |
-| | POST | `/api/requests` | Submit approval-gated item or supplier request | Member only; receipt/issue requests are not used for normal stock posting |
+| | POST | `/api/requests` | Submit approval-gated item or supplier request | Member only; receipt/issue types are rejected and must use direct stock endpoints |
 | GET | `/api/requests/mine` | Own request history/status | Member; Admin may also use |
 
 The Worker additionally exposes `GET /api/requests` (Admin sees the review queue; Member sees only their own history), `POST /api/requests` (Member submission), `POST /api/requests/{id}/decision` (Admin approve/decline), `GET /api/audit-events` (Admin only), and `GET/POST /api/auth/members` plus `POST /api/auth/members/{id}/archive` (Admin only). These local-prototype routes are the implemented contract; the logical paths in the earlier tables remain architectural naming proposals.
 
 ## Phase 3 verification and known limitations
 - Local HTTP checks against a disposable D1 confirmed anonymous audit access returns `401`; Member access to audit, Member-account listing, and disposal listing returns `403`; Admin request submission returns `403`; invalid submission data returns `400`; repeat decisions return `409`.
-- Remaining integration coverage: declined-request note display and revision-route rejection, approval effects for receipt/issue, stock conflict atomicity, and cross-account data isolation.
+- Isolated local API/D1 checks now confirm legacy receipt/issue approval submissions, revisions, and decisions are rejected; Member and Admin direct receipts/issues post with audit events; duplicate keys do not post twice; FEFO chooses the earliest eligible batch; insufficient-stock and multi-line issue failures leave balances unchanged; an injected D1 batch failure rolls back its transaction and movement rows; and item/supplier approvals still work.
 - Declined requests are read-only; no revision editor is available.
 - Local test environment only; no remote schema, production security posture, or deployment is verified.
 - Previous verification covered the historical resubmission flow before that feature was removed. The new declined-request note display and read-only behavior have not yet been browser- or API-tested.
-- Still unverified end-to-end: receipt and issue approval ledger effects, insufficient-stock issue rejection/no-partial-write, cross-origin mutation denial, account disable/session revocation, and browser interaction tests.
+- Still unverified end-to-end: declined-request note display, cross-origin mutation denial, account disable/session revocation, cross-account data isolation, and browser interaction tests. Remote schema, production security posture, and deployment are also unverified.
 - Bundle diagnosis: the build emits a 477,199-byte `esm-CL-*.js` chunk despite lazy-loading the scanner. Replacing the shared Lucide barrel with per-icon imports did not change it; current evidence does not justify attributing that chunk to Lucide. Main client JS is 320,286 bytes (91,680 bytes gzip). A sourcemap-based module attribution is still needed before further optimization.
 
 Approval-request submission returns request details with `PENDING` status. Such requests do not mutate approved inventory. Normal receipts/issues instead use the direct stock-posting endpoints above.
@@ -71,7 +71,7 @@ Declined requests are read-only and cannot be revised or resubmitted. Member req
 | POST | `/api/admin/requests/{id}/approve` | Approve and atomically apply business effect | Admin only; self-approval policy TBD |
 | POST | `/api/admin/requests/{id}/decline` | Decline without applying effect | Admin only |
 
-Review body includes optional decision note (whether required is unresolved) and expected request revision/version to detect stale review. Duplicate decisions return `409`. Approval effect and status/audit event must be atomic. For issues, recheck balance and FEFO eligibility at approval time; no partial mutation on failure.
+Review body includes optional decision note (whether required is unresolved) and expected request revision/version to detect stale review. Duplicate decisions return `409`. Approval effects for approval-gated request types and their status/audit events must be atomic. Normal receipts/issues use direct stock-posting endpoints and do not wait for approval.
 
 ## Direct Admin master data and movement correction
 - Admin direct create/update routes may be provided for approved items/suppliers only after owner confirms whether Admin actions require approval too.

@@ -228,6 +228,7 @@ app.post('/requests',async c=>{
   const account=c.get('account');if(account.role!=='MEMBER')return fail(c,403,'MEMBER_REQUIRED','Only Members submit approval requests.')
   const b=await getBody(c);if(!b)return fail(c,400,'INVALID_JSON','Request body must be valid JSON.')
   const type=b.type,key=text(b.idempotencyKey)||crypto.randomUUID();let payload:Record<string,unknown>
+  if(type==='RECEIPT'||type==='ISSUE')return fail(c,400,'DIRECT_STOCK_POSTING_REQUIRED','Receipts and issues must use the direct stock-posting endpoints.')
   if(type==='ITEM'){
     const code=text(b.code),name=text(b.name),unit=text(b.unit),brand=text(b.brand),minimum=b.minimum,storeLocation=text(b.storeLocation),openingBalance=b.openingBalance
     if(!code||code.length>80||!name||name.length>160||!unit||unit.length>80||brand.length>160||storeLocation.length>160||typeof minimum!=='number'||!Number.isSafeInteger(minimum)||minimum<0||typeof openingBalance!=='number'||!Number.isSafeInteger(openingBalance)||openingBalance<0)return fail(c,400,'VALIDATION_ERROR','Enter valid item details, a nonnegative whole-number minimum and opening balance, and a store/location under 160 characters.')
@@ -236,22 +237,7 @@ app.post('/requests',async c=>{
     const name=text(b.name),contactPerson=text(b.contactPerson),contactNumber=text(b.contactNumber)
     if(!name||name.length>160||contactPerson.length>160||contactNumber.length>40)return fail(c,400,'VALIDATION_ERROR','Enter a supplier name (160 characters max), contact person (160 characters max), and contact number (40 characters max).')
     payload={name,contactPerson,contactNumber}
-  }else if(type==='RECEIPT'){
-    const items=b.items,party=text(b.party),supplierId=b.supplierId
-    if(!Array.isArray(items)||items.length<1||items.length>50||!party||party.length>200||(supplierId!==null&&supplierId!==undefined&&!positiveInt(supplierId)))return fail(c,400,'VALIDATION_ERROR','Add 1–50 valid item lines and enter a source.')
-    const normalized=[] as {productId:number;quantity:number;expiry:string}[]
-    for(const item of items){if(!item||typeof item!=='object')return fail(c,400,'VALIDATION_ERROR','Every receipt line must include an item, quantity, and expiry.');const line=item as Record<string,unknown>;if(!positiveInt(line.productId)||!positiveInt(line.quantity)||!dateOnly(line.expiry))return fail(c,400,'VALIDATION_ERROR','Every receipt line must include an item, positive whole-number quantity, and valid expiry date.');if(!await c.env.DB.prepare('SELECT id FROM products WHERE id=? AND active=1').bind(line.productId).first())return fail(c,404,'ITEM_NOT_FOUND','One selected item does not exist.');normalized.push({productId:line.productId,quantity:line.quantity,expiry:line.expiry})}
-    if(typeof supplierId==='number'&&!await c.env.DB.prepare('SELECT id FROM suppliers WHERE id=? AND active=1').bind(supplierId).first())return fail(c,404,'SUPPLIER_NOT_FOUND','Selected supplier does not exist.')
-    payload={items:normalized,party,supplierId:supplierId??null,supplierBatch:text(b.supplierBatch).slice(0,120),reference:text(b.reference).slice(0,120)}
-  }else if(type==='ISSUE'){
-    const items=b.items,party=text(b.party)
-    if(!Array.isArray(items)||items.length<1||items.length>50||!party||party.length>200)return fail(c,400,'VALIDATION_ERROR','Add 1–50 valid issue lines and enter a destination.')
-    const normalized=[] as {productId:number;quantity:number}[]
-    for(const item of items){if(!item||typeof item!=='object')return fail(c,400,'VALIDATION_ERROR','Every issue line must include an item and quantity.');const line=item as Record<string,unknown>;if(!positiveInt(line.productId)||!positiveInt(line.quantity))return fail(c,400,'VALIDATION_ERROR','Every issue line must include an item and positive whole-number quantity.');if(!await c.env.DB.prepare('SELECT id FROM products WHERE id=? AND active=1').bind(line.productId).first())return fail(c,404,'ITEM_NOT_FOUND','One selected item does not exist.');normalized.push({productId:line.productId,quantity:line.quantity})}
-    const quantities=new Map<number,number>();for(const line of normalized)quantities.set(line.productId,(quantities.get(line.productId)??0)+line.quantity)
-    for(const [productId,quantity] of quantities){const available=await c.env.DB.prepare("SELECT COALESCE(SUM(quantity_on_hand),0) quantity FROM batches WHERE product_id=? AND quantity_on_hand>0 AND (expiry_date IS NULL OR date(expiry_date)>date(?))").bind(productId,new Date().toISOString().slice(0,10)).first<{quantity:number}>();if(quantity>Number(available?.quantity??0))return fail(c,409,'INSUFFICIENT_ELIGIBLE_STOCK',`Cannot submit issue request: only ${available?.quantity??0} eligible units are currently available for item ${productId}.`)}
-    payload={items:normalized,party,reference:text(b.reference).slice(0,120)}
-  }else return fail(c,400,'VALIDATION_ERROR','Only item, supplier, receipt, and issue requests are supported.')
+  }else return fail(c,400,'VALIDATION_ERROR','Only item and supplier approval requests are supported.')
   try{
     const result=await c.env.DB.batch([c.env.DB.prepare('INSERT INTO inventory_requests(requester_id,request_type,idempotency_key) VALUES(?,?,?)').bind(account.id,type,key),c.env.DB.prepare('INSERT INTO inventory_request_revisions(request_id,revision_number,payload_json) SELECT id,1,? FROM inventory_requests WHERE idempotency_key=?').bind(JSON.stringify(payload),key)])
     const id=Number(result[0].meta.last_row_id),row=await c.env.DB.prepare(`${requestSelect} WHERE r.id=?`).bind(id).first<{id:number;requester_id:number;requester_name:string;request_type:string;status:string;current_revision:number;payload_json:string;item_name:string|null;item_code:string|null;item_unit:string|null;submitted_at:string;created_at:string;decided_at:string|null;reviewer_name:string|null;decision:string|null;note:string|null;decision_at:string|null}>()
@@ -271,9 +257,9 @@ app.post('/requests/:id/revisions',async c=>{
   if(!Number.isSafeInteger(expectedRevision)||Number(expectedRevision)<1||!key||key.length>160||!payload||typeof payload!=='object'||Array.isArray(payload))return fail(c,400,'VALIDATION_ERROR','Provide a valid revision number, idempotency key, and request payload.')
   const current=await c.env.DB.prepare("SELECT request_type,current_revision,status FROM inventory_requests WHERE id=? AND requester_id=?").bind(id,account.id).first<{request_type:string;current_revision:number;status:string}>()
   if(!current)return fail(c,404,'NOT_FOUND','Request not found.')
+  if(current.request_type==='RECEIPT'||current.request_type==='ISSUE')return fail(c,409,'DIRECT_STOCK_POSTING_REQUIRED','Receipts and issues cannot be revised; use the direct stock-posting endpoints.')
   if(current.status!=='DECLINED'||current.current_revision!==expectedRevision)return fail(c,409,'INVALID_REQUEST_STATE','Only the latest declined revision can be resubmitted.')
   const p=payload as Record<string,unknown>
-  const validDate=(v:unknown)=>dateOnly(v)
   if(current.request_type==='ITEM'){
     const code=text(p.code),name=text(p.name),unit=text(p.unit),brand=text(p.brand),location=text(p.storeLocation),minimum=p.minimum,opening=p.openingBalance
     if(!code||code.length>80||!name||name.length>160||!unit||unit.length>80||brand.length>160||location.length>160||typeof minimum!=='number'||!Number.isSafeInteger(minimum)||minimum<0||typeof opening!=='number'||!Number.isSafeInteger(opening)||opening<0)return fail(c,400,'VALIDATION_ERROR','Enter valid item details and nonnegative whole-number minimum and opening balance.')
@@ -284,28 +270,6 @@ app.post('/requests/:id/revisions',async c=>{
     if(!name||name.length>160||contactPerson.length>160||contactNumber.length>40)return fail(c,400,'VALIDATION_ERROR','Enter a valid supplier name and contact details.')
     if(await c.env.DB.prepare('SELECT id FROM suppliers WHERE name=? COLLATE NOCASE').bind(name).first())return fail(c,409,'SUPPLIER_EXISTS','A supplier already uses this name.')
     p.name=name;p.contactPerson=contactPerson;p.contactNumber=contactNumber
-  }else if(current.request_type==='RECEIPT'||current.request_type==='ISSUE'){
-    const items=p.items,party=text(p.party)
-    if(!Array.isArray(items)||items.length<1||items.length>50||!party||party.length>200)return fail(c,400,'VALIDATION_ERROR','Provide 1–50 valid item lines and a source or destination.')
-    if(current.request_type==='ISSUE'){
-      const totals=new Map<number,number>()
-      for(const item of items){if(!item||typeof item!=='object')return fail(c,400,'VALIDATION_ERROR','Every request line must be an object.');const line=item as Record<string,unknown>;if(!positiveInt(line.productId)||!positiveInt(line.quantity))return fail(c,400,'VALIDATION_ERROR','Every line requires a valid item and positive whole-number quantity.');totals.set(line.productId,(totals.get(line.productId)??0)+line.quantity)}
-      for(const [productId,quantity] of totals){const stock=await c.env.DB.prepare("SELECT COALESCE(SUM(quantity_on_hand),0) quantity FROM batches WHERE product_id=? AND quantity_on_hand>0 AND (expiry_date IS NULL OR date(expiry_date)>date(?))").bind(productId,new Date().toISOString().slice(0,10)).first<{quantity:number}>();if(quantity>Number(stock?.quantity??0))return fail(c,409,'INSUFFICIENT_ELIGIBLE_STOCK',`Only ${stock?.quantity??0} eligible units of item ${productId} are available.`)}
-    }
-    const normalizedItems=[] as Record<string,unknown>[]
-    for(const item of items){
-      if(!item||typeof item!=='object')return fail(c,400,'VALIDATION_ERROR','Every request line must be an object.')
-      const line=item as Record<string,unknown>
-      if(!positiveInt(line.productId)||!positiveInt(line.quantity))return fail(c,400,'VALIDATION_ERROR','Every line requires a valid item and positive whole-number quantity.')
-      if(!await c.env.DB.prepare('SELECT id FROM products WHERE id=? AND active=1').bind(line.productId).first())return fail(c,404,'ITEM_NOT_FOUND','One selected item does not exist.')
-      if(current.request_type==='RECEIPT'&&!validDate(line.expiry))return fail(c,400,'VALIDATION_ERROR','Every receipt line requires a valid expiry date.')
-      if(current.request_type==='RECEIPT'&&typeof line.expiry==='string'&&line.expiry<new Date().toISOString().slice(0,10))return fail(c,400,'VALIDATION_ERROR','Receipt expiry cannot be in the past.')
-      normalizedItems.push({productId:line.productId,quantity:line.quantity,...(current.request_type==='RECEIPT'?{expiry:line.expiry}:{})})
-    }
-    p.items=normalizedItems;p.party=party;p.reference=text(p.reference).slice(0,120)
-    if(current.request_type==='RECEIPT'&&p.supplierId!==null&&p.supplierId!==undefined){
-      if(!positiveInt(p.supplierId)||!await c.env.DB.prepare('SELECT id FROM suppliers WHERE id=? AND active=1').bind(p.supplierId).first())return fail(c,404,'SUPPLIER_NOT_FOUND','Selected supplier does not exist.')
-    }
   }else return fail(c,409,'INVALID_REQUEST_STATE','This request type cannot be revised.')
   const nextRevision=Number(expectedRevision)+1
   try{
@@ -328,8 +292,10 @@ app.post('/requests/:id/decision',async c=>{
   const id=Number(c.req.param('id'));if(!Number.isSafeInteger(id)||id<1)return fail(c,400,'VALIDATION_ERROR','Invalid request ID.')
   const b=await getBody(c);if(!b)return fail(c,400,'INVALID_JSON','Request body must be valid JSON.')
   const decision=b.decision,note=text(b.note);if(!['APPROVE','DECLINE'].includes(String(decision))||note.length>2000)return fail(c,400,'VALIDATION_ERROR','Choose approve or decline and keep the note under 2000 characters.')
-  const row=await c.env.DB.prepare(`${requestSelect} WHERE r.id=? AND r.status='PENDING'`).bind(id).first<{id:number;requester_id:number;requester_name:string;request_type:string;status:string;current_revision:number;payload_json:string;item_name:string|null;item_code:string|null;item_unit:string|null;submitted_at:string;created_at:string;decided_at:string|null;reviewer_name:string|null;decision:string|null;note:string|null;decision_at:string|null}>()
+  const row=await c.env.DB.prepare(`${requestSelect} WHERE r.id=?`).bind(id).first<{id:number;requester_id:number;requester_name:string;request_type:string;status:string;current_revision:number;payload_json:string;item_name:string|null;item_code:string|null;item_unit:string|null;submitted_at:string;created_at:string;decided_at:string|null;reviewer_name:string|null;decision:string|null;note:string|null;decision_at:string|null}>()
   if(!row)return fail(c,409,'REQUEST_NOT_PENDING','This request was already reviewed or does not exist.')
+  if(row.request_type==='RECEIPT'||row.request_type==='ISSUE')return fail(c,409,'DIRECT_STOCK_POSTING_REQUIRED','Receipts and issues cannot be approved or declined; use the direct stock-posting endpoints.')
+  if(row.status!=='PENDING')return fail(c,409,'REQUEST_NOT_PENDING','This request was already reviewed or does not exist.')
   if(row.requester_id===account.id)return fail(c,403,'SELF_REVIEW_DENIED','You cannot review your own request.')
   let p=JSON.parse(row.payload_json) as Record<string,unknown>;const key=`approval:${id}:${row.current_revision}`,stamp=new Date().toISOString()
   if(row.request_type==='ITEM'&&decision==='APPROVE'){
@@ -348,31 +314,6 @@ app.post('/requests/:id/decision',async c=>{
       stmts.push(c.env.DB.prepare("INSERT INTO stock_transactions(transaction_type,reference_number,counterparty,recorded_by,remarks,idempotency_key) VALUES('RECEIPT',?,?,?, ?,?)").bind(`OPENING:${p.code}`,p.storeLocation||'Opening balance',account.display_name,`Opening balance for ${p.code}`,key))
       stmts.push(c.env.DB.prepare("INSERT INTO stock_movements(transaction_id,product_id,batch_id,movement_type,quantity,movement_date,item_balance) SELECT t.id,b.product_id,b.id,'RECEIVED',?,?,? FROM batches b JOIN products p ON p.id=b.product_id JOIN stock_transactions t ON t.idempotency_key=? WHERE b.stockroom_batch_id=?").bind(opening,stamp.slice(0,10),opening,key,batch))
     }
-  }
-  if(decision==='APPROVE'&&row.request_type==='RECEIPT'){
-    const lines=Array.isArray(p.items)?p.items as {productId:number;quantity:number;expiry:string}[]:[p as unknown as {productId:number;quantity:number;expiry:string}]
-    stmts.push(c.env.DB.prepare("INSERT INTO stock_transactions(transaction_type,reference_number,counterparty,recorded_by,remarks,idempotency_key) VALUES('RECEIPT',?,?,?, ?,?)").bind(p.reference||null,p.party,account.display_name,`Approved request #${id}`,key))
-    lines.forEach(line=>{const batch=`SR-${stamp.slice(0,4)}-${crypto.randomUUID().slice(0,8).toUpperCase()}`;stmts.push(c.env.DB.prepare('INSERT INTO batches(stockroom_batch_id,product_id,supplier_id,supplier_batch_number,expiry_date,quantity_on_hand) VALUES(?,?,?,?,?,0)').bind(batch,line.productId,p.supplierId||null,p.supplierBatch||null,line.expiry),c.env.DB.prepare("INSERT INTO stock_movements(transaction_id,product_id,batch_id,movement_type,quantity,movement_date,item_balance) SELECT t.id,b.product_id,b.id,'RECEIVED',?,?,COALESCE((SELECT SUM(quantity_on_hand) FROM batches WHERE product_id=b.product_id),0)+? FROM batches b JOIN stock_transactions t ON t.idempotency_key=? WHERE b.stockroom_batch_id=?").bind(line.quantity,stamp.slice(0,10),line.quantity,key,batch),c.env.DB.prepare('UPDATE batches SET quantity_on_hand=quantity_on_hand+? WHERE stockroom_batch_id=?').bind(line.quantity,batch))})
-  }
-  if(decision==='APPROVE'&&row.request_type==='ISSUE'){
-    const date=stamp.slice(0,10),rawItems=Array.isArray(p.items)?p.items as {productId:number;quantity:number}[]:[p as unknown as {productId:number;quantity:number}],quantities=new Map<number,number>();for(const line of rawItems)quantities.set(Number(line.productId),(quantities.get(Number(line.productId))??0)+Number(line.quantity))
-    const issueLines:{productId:number;quantity:number;allocations:{id:number;batch:string;quantity:number}[]}[]=[]
-    for(const [productId,quantity] of quantities){
-      const batches=await c.env.DB.prepare('SELECT id,stockroom_batch_id,quantity_on_hand FROM batches WHERE product_id=? AND expiry_date IS NOT NULL AND date(expiry_date)>date(?) AND quantity_on_hand>0 ORDER BY date(expiry_date),id').bind(productId,date).all<{id:number;stockroom_batch_id:string;quantity_on_hand:number}>()
-      const openingBatches=await c.env.DB.prepare('SELECT id,stockroom_batch_id,quantity_on_hand FROM batches WHERE product_id=? AND expiry_date IS NULL AND quantity_on_hand>0 ORDER BY id').bind(productId).all<{id:number;stockroom_batch_id:string;quantity_on_hand:number}>()
-      let remaining=quantity
-      const allocations:{id:number;batch:string;quantity:number}[]=[]
-      for(const batch of [...batches.results,...openingBatches.results]){
-        if(!remaining)break
-        const take=Math.min(remaining,batch.quantity_on_hand)
-        allocations.push({id:batch.id,batch:batch.stockroom_batch_id,quantity:take})
-        remaining-=take
-      }
-      if(remaining)return fail(c,409,'INSUFFICIENT_ELIGIBLE_STOCK',`Only ${quantity-remaining} eligible units of item ${productId} can be issued.`)
-      issueLines.push({productId,quantity,allocations})
-    }
-    stmts.push(c.env.DB.prepare("INSERT INTO stock_transactions(transaction_type,reference_number,counterparty,recorded_by,remarks,idempotency_key) VALUES('ISSUE',?,?,?, ?,?)").bind(p.reference||null,p.party,account.display_name,`Approved request #${id}`,key))
-    for(const line of issueLines){let balance=(await c.env.DB.prepare('SELECT COALESCE(SUM(quantity_on_hand),0) quantity FROM batches WHERE product_id=?').bind(line.productId).first<{quantity:number}>())!.quantity;for(const a of line.allocations){balance-=a.quantity;stmts.push(c.env.DB.prepare("INSERT INTO stock_movements(transaction_id,product_id,batch_id,movement_type,quantity,movement_date,item_balance) SELECT t.id,?,?, 'ISSUED',?,?,? FROM stock_transactions t WHERE t.idempotency_key=?").bind(line.productId,a.id,a.quantity,date,balance,key),c.env.DB.prepare('UPDATE batches SET quantity_on_hand=quantity_on_hand-? WHERE id=? AND quantity_on_hand>=?').bind(a.quantity,a.id,a.quantity))}}
   }
   const approved=decision==='APPROVE',status=approved?'APPROVED':'DECLINED'
   if(decision==='APPROVE'&&row.request_type==='SUPPLIER')stmts.push(c.env.DB.prepare('INSERT INTO suppliers(name,contact_person,contact_number) VALUES(?,?,?)').bind(p.name,p.contactPerson||null,p.contactNumber||null))
@@ -415,23 +356,27 @@ app.post('/receipts',async c=>{
     const lines:{productId:number;quantity:number;expiry:string|null}[]=[]
     for(const item of items){if(!item||typeof item!=='object')return fail(c,400,'VALIDATION_ERROR','Every line needs an item and quantity.');const line=item as Record<string,unknown>;const expiry=line.expiry===null||line.expiry===undefined||line.expiry===''?null:line.expiry;if(!positiveInt(line.productId)||!positiveInt(line.quantity)||(expiry!==null&&!dateOnly(expiry)))return fail(c,400,'VALIDATION_ERROR','Every line needs a valid item, positive whole-number quantity, and valid optional expiry.');if(!await c.env.DB.prepare('SELECT id FROM products WHERE id=? AND active=1').bind(line.productId).first())return fail(c,404,'ITEM_NOT_FOUND','One selected item does not exist.');lines.push({productId:line.productId,quantity:line.quantity,expiry})}
     if(typeof supplierId==='number'&&!await c.env.DB.prepare('SELECT id FROM suppliers WHERE id=? AND active=1').bind(supplierId).first())return fail(c,404,'SUPPLIER_NOT_FOUND','Selected supplier does not exist.')
-    const receiptKey=text(b.idempotencyKey)||crypto.randomUUID()
-    if(receiptKey.length>200)return fail(c,400,'VALIDATION_ERROR','Idempotency key must be 200 characters or fewer.')
-  try{const batchIds=lines.map(()=>`SR-${date.slice(0,4)}-${crypto.randomUUID().slice(0,8).toUpperCase()}`),stmts:D1PreparedStatement[]=[c.env.DB.prepare("INSERT INTO stock_transactions(transaction_type,reference_number,counterparty,recorded_by,remarks,idempotency_key) VALUES('RECEIPT',?,?,?, ?,?)").bind(text(b.reference)||null,party,account.display_name,'Multi-item receipt',receiptKey)];lines.forEach((line,index)=>{stmts.push(c.env.DB.prepare('INSERT INTO batches(stockroom_batch_id,product_id,supplier_id,supplier_batch_number,expiry_date,quantity_on_hand) VALUES(?,?,?,?,?,0)').bind(batchIds[index],line.productId,supplierId??null,text(b.supplierBatch).slice(0,120)||null,line.expiry),c.env.DB.prepare("INSERT INTO stock_movements(transaction_id,product_id,batch_id,movement_type,quantity,movement_date,item_balance) SELECT t.id,b.product_id,b.id,'RECEIVED',?,?,COALESCE((SELECT SUM(quantity_on_hand) FROM batches WHERE product_id=b.product_id),0)+? FROM batches b JOIN stock_transactions t ON t.idempotency_key=? WHERE b.stockroom_batch_id=?").bind(line.quantity,date,line.quantity,receiptKey,batchIds[index]),c.env.DB.prepare('UPDATE batches SET quantity_on_hand=quantity_on_hand+? WHERE stockroom_batch_id=?').bind(line.quantity,batchIds[index]))});const results=await c.env.DB.batch(stmts);if(results.length!==stmts.length||results.slice(1).some((result,index)=>index%3===2&&result.meta.changes!==1))throw new Error('Receipt batch update did not affect every batch.');return c.json({batches:batchIds,receivedLines:lines.length},201)}catch(e){const m=e instanceof Error?e.message:'';console.error(JSON.stringify({event:'receipt_batch_failed',error:m}));return fail(c,m.includes('UNIQUE')?409:500,m.includes('UNIQUE')?'DUPLICATE_REQUEST':'RECEIPT_FAILED',m.includes('UNIQUE')?'Duplicate receipt request.':'Receipt could not be completed; no partial batch was saved.')}
+    const clientKey=text(b.idempotencyKey)
+    if(!clientKey||clientKey.length>200)return fail(c,400,'IDEMPOTENCY_KEY_REQUIRED','A valid idempotency key (200 characters or fewer) is required.')
+    const receiptKey=`account:${account.id}:receipt:${clientKey}`
+  try{const batchIds=lines.map(()=>`SR-${date.slice(0,4)}-${crypto.randomUUID().slice(0,8).toUpperCase()}`),stamp=new Date().toISOString(),stmts:D1PreparedStatement[]=[c.env.DB.prepare("INSERT INTO stock_transactions(transaction_type,reference_number,counterparty,recorded_by,remarks,idempotency_key,created_at) VALUES('RECEIPT',?,?,?, ?,?,?)").bind(text(b.reference)||null,party,account.display_name,'Multi-item receipt',receiptKey,stamp)];lines.forEach((line,index)=>{stmts.push(c.env.DB.prepare('INSERT INTO batches(stockroom_batch_id,product_id,supplier_id,supplier_batch_number,expiry_date,quantity_on_hand) VALUES(?,?,?,?,?,0)').bind(batchIds[index],line.productId,supplierId??null,text(b.supplierBatch).slice(0,120)||null,line.expiry),c.env.DB.prepare("INSERT INTO stock_movements(transaction_id,product_id,batch_id,movement_type,quantity,movement_date,item_balance,created_at) SELECT t.id,b.product_id,b.id,'RECEIVED',?,?,COALESCE((SELECT SUM(quantity_on_hand) FROM batches WHERE product_id=b.product_id),0)+?,? FROM batches b JOIN stock_transactions t ON t.idempotency_key=? WHERE b.stockroom_batch_id=?").bind(line.quantity,date,line.quantity,stamp,receiptKey,batchIds[index]),c.env.DB.prepare('UPDATE batches SET quantity_on_hand=quantity_on_hand+? WHERE stockroom_batch_id=? AND quantity_on_hand=0').bind(line.quantity,batchIds[index]))});stmts.push(c.env.DB.prepare("INSERT INTO audit_events(actor_id,actor_name,event_type,target_type,target_id,summary,created_at) SELECT ?,?,'STOCK_RECEIVED','STOCK_TRANSACTION',id,?,? FROM stock_transactions WHERE idempotency_key=?").bind(account.id,account.display_name,`Received ${lines.length} line(s) from ${party}.`,stamp,receiptKey));const results=await c.env.DB.batch(stmts);if(results.length!==stmts.length||results.slice(1,1+lines.length*3).some((result,index)=>index%3===2&&result.meta.changes!==1)||results.at(-1)?.meta.changes!==1)throw new Error('Receipt batch or audit write did not affect every expected row.');return c.json({batches:batchIds,receivedLines:lines.length},201)}catch(e){const m=e instanceof Error?e.message:'';console.error(JSON.stringify({event:'receipt_batch_failed',error:m}));return fail(c,m.includes('UNIQUE')?409:500,m.includes('UNIQUE')?'DUPLICATE_REQUEST':'RECEIPT_FAILED',m.includes('UNIQUE')?'This receipt was already posted for this account.':'Receipt could not be completed; no partial batch was saved.')}
   }
   return fail(c,400,'VALIDATION_ERROR','Submit stock receipts with one or more valid item lines.')
 })
 app.post('/issues',async c=>{
+  const account=c.get('account')
   const b=await getBody(c);if(!b)return fail(c,400,'INVALID_JSON','Request body must be valid JSON.')
-  const items=b.items,party=text(b.party),reference=text(b.reference),date=dateOnly(b.date)?b.date:new Date().toISOString().slice(0,10),key=text(b.idempotencyKey)||crypto.randomUUID()
+  const items=b.items,party=text(b.party),reference=text(b.reference),date=dateOnly(b.date)?b.date:new Date().toISOString().slice(0,10),clientKey=text(b.idempotencyKey)
   if(!Array.isArray(items)||items.length<1||items.length>50||!party||party.length>200||reference.length>120)return fail(c,400,'VALIDATION_ERROR','Add 1–50 issue lines and enter a destination.')
+  if(!clientKey||clientKey.length>200)return fail(c,400,'IDEMPOTENCY_KEY_REQUIRED','A valid idempotency key (200 characters or fewer) is required.')
+  const key=`account:${account.id}:issue:${clientKey}`
   try{
     const normalized:{productId:number;quantity:number}[]=[]
     for(const item of items){if(!item||typeof item!=='object')return fail(c,400,'VALIDATION_ERROR','Every issue line needs an item and quantity.');const line=item as Record<string,unknown>;if(!positiveInt(line.productId)||!positiveInt(line.quantity))return fail(c,400,'VALIDATION_ERROR','Every issue line needs an item and positive whole-number quantity.');if(!await c.env.DB.prepare('SELECT id FROM products WHERE id=? AND active=1').bind(line.productId).first())return fail(c,404,'ITEM_NOT_FOUND','One selected item does not exist.');normalized.push({productId:line.productId,quantity:line.quantity})}
     const quantities=new Map<number,number>();for(const line of normalized)quantities.set(line.productId,(quantities.get(line.productId)??0)+line.quantity)
     const issueLines:{productId:number;quantity:number;allocations:{id:number;batch:string;quantity:number}[]}[]=[]
     for(const [productId,quantity] of quantities){
-      const batches=await c.env.DB.prepare('SELECT id,stockroom_batch_id,quantity_on_hand FROM batches WHERE product_id=? AND expiry_date IS NOT NULL AND date(expiry_date)>date(?) AND quantity_on_hand>0 ORDER BY date(expiry_date),id').bind(productId,date).all<{id:number;stockroom_batch_id:string;quantity_on_hand:number}>()
+      const batches=await c.env.DB.prepare('SELECT id,stockroom_batch_id,quantity_on_hand FROM batches WHERE product_id=? AND expiry_date IS NOT NULL AND date(expiry_date)>=date(?) AND quantity_on_hand>0 ORDER BY date(expiry_date),id').bind(productId,date).all<{id:number;stockroom_batch_id:string;quantity_on_hand:number}>()
       const openingBatches=await c.env.DB.prepare('SELECT id,stockroom_batch_id,quantity_on_hand FROM batches WHERE product_id=? AND expiry_date IS NULL AND quantity_on_hand>0 ORDER BY id').bind(productId).all<{id:number;stockroom_batch_id:string;quantity_on_hand:number}>()
       let remaining=quantity
       const allocations:{id:number;batch:string;quantity:number}[]=[]
@@ -444,13 +389,14 @@ app.post('/issues',async c=>{
       if(remaining)return fail(c,409,'INSUFFICIENT_ELIGIBLE_STOCK',`Only ${quantity-remaining} eligible units of item ${productId} can be issued.`)
       issueLines.push({productId,quantity,allocations})
     }
-    const actor=c.get('account')
-    const statements=[c.env.DB.prepare("INSERT INTO stock_transactions(transaction_type,reference_number,counterparty,recorded_by,remarks,idempotency_key) VALUES('ISSUE',?,?,?, ?,?)").bind(reference||null,party,actor.display_name,text(b.remarks)||null,key)]
-    for(const line of issueLines){let balance=Number((await c.env.DB.prepare('SELECT COALESCE(SUM(quantity_on_hand),0) quantity FROM batches WHERE product_id=?').bind(line.productId).first<{quantity:number}>())?.quantity??0);for(const a of line.allocations){balance-=a.quantity;statements.push(c.env.DB.prepare("INSERT INTO stock_movements(transaction_id,product_id,batch_id,movement_type,quantity,movement_date,item_balance) SELECT t.id,?,?, 'ISSUED',?,?,? FROM stock_transactions t WHERE t.idempotency_key=?").bind(line.productId,a.id,a.quantity,date,balance,key));statements.push(c.env.DB.prepare('UPDATE batches SET quantity_on_hand=quantity_on_hand-? WHERE id=? AND quantity_on_hand>=?').bind(a.quantity,a.id,a.quantity))}}
+    const stamp=new Date().toISOString()
+    const statements:D1PreparedStatement[]=[c.env.DB.prepare("INSERT INTO stock_transactions(transaction_type,reference_number,counterparty,recorded_by,remarks,idempotency_key,created_at) VALUES('ISSUE',?,?,?, ?,?,?)").bind(reference||null,party,account.display_name,text(b.remarks)||null,key,stamp)]
+    for(const line of issueLines){let balance=Number((await c.env.DB.prepare('SELECT COALESCE(SUM(quantity_on_hand),0) quantity FROM batches WHERE product_id=?').bind(line.productId).first<{quantity:number}>())?.quantity??0);for(const a of line.allocations){balance-=a.quantity;statements.push(c.env.DB.prepare("INSERT INTO stock_movements(transaction_id,product_id,batch_id,movement_type,quantity,movement_date,item_balance,created_at) SELECT t.id,?,?, 'ISSUED',?,?,?,? FROM stock_transactions t WHERE t.idempotency_key=?").bind(line.productId,a.id,a.quantity,date,balance,stamp,key));statements.push(c.env.DB.prepare('UPDATE batches SET quantity_on_hand=quantity_on_hand-? WHERE id=? AND quantity_on_hand>=?').bind(a.quantity,a.id,a.quantity))}}
+    statements.push(c.env.DB.prepare("INSERT INTO audit_events(actor_id,actor_name,event_type,target_type,target_id,summary,created_at) SELECT ?,?,'STOCK_ISSUED','STOCK_TRANSACTION',id,?,? FROM stock_transactions WHERE idempotency_key=?").bind(account.id,account.display_name,`Issued ${issueLines.length} line(s) to ${party}.`,stamp,key))
     const results=await c.env.DB.batch(statements)
-    if(results.length!==statements.length||results.slice(1).some((result,index)=>index%2===1&&result.meta.changes!==1))throw new Error('Batch stock changed while issue was being recorded.')
+    if(results.length!==statements.length||results.slice(1,-1).some((result,index)=>index%2===1&&result.meta.changes!==1)||results.at(-1)?.meta.changes!==1)throw new Error('Batch stock or audit write did not affect every expected row.')
     return c.json({issued:normalized,allocations:issueLines.flatMap(line=>line.allocations.map(a=>({productId:line.productId,batchId:a.batch,quantity:a.quantity})))},201)
-  }catch(e){const m=e instanceof Error?e.message:'';console.error(JSON.stringify({event:'issue_failed',error:m}));const duplicate=m.includes('UNIQUE');const conflict=m.includes('Batch stock changed');return fail(c,duplicate||conflict?409:500,duplicate?'DUPLICATE_REQUEST':conflict?'BATCH_STOCK_CHANGED':'ISSUE_FAILED',duplicate?'This issue has already been recorded.':conflict?'Stock changed while the issue was being processed. Refresh inventory and try again.':'Issue could not be completed; no partial inventory change was kept.')}
+  }catch(e){const m=e instanceof Error?e.message:'';console.error(JSON.stringify({event:'issue_failed',error:m}));const duplicate=m.includes('UNIQUE');const conflict=m.includes('Batch stock changed');return fail(c,duplicate||conflict?409:500,duplicate?'DUPLICATE_REQUEST':conflict?'BATCH_STOCK_CHANGED':'ISSUE_FAILED',duplicate?'This issue was already posted for this account.':conflict?'Stock changed while the issue was being processed. Refresh inventory and try again.':'Issue could not be completed; no partial inventory change was kept.')}
 })
 app.notFound(c=>fail(c,404,'NOT_FOUND','API route not found.'))
 app.onError((e,c)=>{console.error(JSON.stringify({event:'unhandled_api_error',error:e.message}));return fail(c,500,'INTERNAL_ERROR','Unexpected server error.')})

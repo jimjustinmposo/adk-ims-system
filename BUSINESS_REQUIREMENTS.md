@@ -10,16 +10,17 @@ The stockroom needs reliable records of stock received and issued, current quant
 2. Preserve traceable receipt/issue history and actor attribution.
 3. Prevent negative balances and unsafe issue allocations.
 4. Allow Members to post normal receipts and issues directly while retaining Admin review for approval-gated request types.
-5. Allow declined requests to be corrected and resubmitted without erasing history.
+5. Keep declined requests and their decision notes in read-only history.
 6. Provide useful, filterable and exportable reports.
 
 ## Confirmed business rules
 - Quantities are positive whole numbers; issued stock must be available and cannot make balances negative.
-- Every approved receipt creates a unique stockroom batch ID separate from any supplier batch number.
-- Approved issue allocation uses FEFO among eligible batches.
+- Every direct receipt creates a unique stockroom batch ID separate from any supplier batch number.
+- Direct issue allocation uses FEFO among eligible batches.
 - Members may post normal receipts and issues directly; item and other configured approval-gated requests remain pending and do not affect approved records/balances until Admin approval.
+- Receipt/issue requests are not valid approval-queue types. Legacy stored requests of those types must not be revised or decided through the approval API; direct stock endpoints are the only supported posting path.
 - Receipt/issue transaction, batch, movement, and balance effects are atomic. Issues validate current eligible stock and use FEFO; insufficient or concurrently changed stock fails without partial changes.
-- Declined submissions remain in history. The submitting Member may revise and resubmit; each revision and decision is auditable.
+- Declined submissions remain in read-only history with their decision note; Members cannot revise or resubmit them.
 - Members can view approved inventory and reports but cannot directly edit/delete approved records, approve requests, or manage accounts.
 - Admin manages accounts and approves/declines approval-gated requests. Admin monitors the movement ledger; Members and Admins can post normal receipts/issues directly.
 - Posted movements are immutable in the normal workflow; corrections use a reasoned reversal/compensating transaction.
@@ -30,8 +31,8 @@ The stockroom needs reliable records of stock received and issued, current quant
 - Unauthenticated requests cannot read protected inventory or submit/decide requests.
 - Admin can create/manage Member accounts; Member cannot reach account-management or review actions by direct API calls.
 - Member item submission creates only a pending request; approved catalogue remains unchanged until Admin approves.
-- Member/Admin receipt or issue posts exactly once, records the authenticated actor, and updates batch balances and ledger atomically.
-- Admin decline changes no approved data; Member can revise/resubmit; prior version and decline remain auditable.
+- Member/Admin receipt or issue uses a required account-scoped idempotency key, records the authenticated actor, and updates batch balances, ledger, and audit history atomically.
+- Admin decline changes no approved data; the declined request and decision remain auditable and read-only.
 - Direct issue is safely rejected if current eligible stock is insufficient, without partial stock changes.
 - FEFO batch changes, movements, and running balances reconcile.
 - Reports show approved data only and enforce the same server-side access policy.
