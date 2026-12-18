@@ -1,5 +1,5 @@
 import {
-  AlertTriangle, Barcode, BarChart3, Bell, ChevronDown, ChevronRight,
+  Archive, AlertTriangle, Barcode, BarChart3, Bell, ChevronDown, ChevronRight,
   ClipboardCheck, Database, ExternalLink, Eye, Inbox, Info, LayoutDashboard,
   LogOut, Menu, Package, PackageCheck, Plus, Search, Send, SquarePlus, Truck,
   Trash2, Users, X, type LucideIcon,
@@ -11,7 +11,7 @@ export type IconName =
   | 'notifications' | 'scan' | 'logout' | 'info' | 'warning'
   | 'chevron-down' | 'chevron-right' | 'external-link' | 'database'
   | 'box-check' | 'plus-box'
-  | 'menu' | 'trash'
+  | 'menu' | 'trash' | 'archive'
 
 const icons: Record<IconName, LucideIcon> = {
   dashboard: LayoutDashboard,
@@ -39,6 +39,7 @@ const icons: Record<IconName, LucideIcon> = {
   'plus-box': SquarePlus,
   menu: Menu,
   trash: Trash2,
+  archive: Archive,
 }
 
 export function Icon({ name, size = 20, className, title }: {

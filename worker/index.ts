@@ -140,10 +140,11 @@ app.use('*',async(c,next)=>{
   if(!token)return fail(c,401,'AUTH_REQUIRED','Sign in to access this resource.')
   const account=await c.env.DB.prepare("SELECT a.id,a.display_name,a.email,a.role,a.active FROM access_sessions s JOIN access_accounts a ON a.id=s.account_id WHERE s.token_hash=? AND s.revoked_at IS NULL AND datetime(s.expires_at)>datetime('now')").bind(await sessionHash(token)).first<Omit<Account,'password_hash'>>()
   if(!account||account.active!==1)return fail(c,401,'AUTH_REQUIRED','Session expired. Sign in again.')
-  const adminOnlyGetPaths=['/api/auth/members','/api/audit-events','/api/disposals']
+  const adminOnlyGetPaths=['/api/auth/members','/api/audit-events','/api/disposals','/api/archived-records']
   if(c.req.method==='GET'&&adminOnlyGetPaths.includes(c.req.path)&&account.role!=='ADMIN')return fail(c,403,'ADMIN_REQUIRED','Only an Admin can access this resource.')
   if(c.req.method==='POST'&&['/items','/suppliers','/auth/members'].includes(c.req.path.replace('/api',''))&&account.role!=='ADMIN')return fail(c,403,'ADMIN_REQUIRED','Only an Admin can make this change.')
   if(c.req.method==='PATCH'&&c.req.path.startsWith('/api/items/')&&account.role!=='ADMIN')return fail(c,403,'ADMIN_REQUIRED','Only an Admin can archive items.')
+  if(c.req.method==='POST'&&c.req.path.startsWith('/api/archived-records/')&&account.role!=='ADMIN')return fail(c,403,'ADMIN_REQUIRED','Only an Admin can restore archived records.')
   if(c.req.method==='POST'&&c.req.path==='/api/requests'&&account.role!=='MEMBER')return fail(c,403,'MEMBER_REQUIRED','Only a Member can submit approval requests.')
   if(c.req.method==='POST'&&c.req.path.startsWith('/api/requests/')&&c.req.path.endsWith('/revisions')&&account.role!=='MEMBER')return fail(c,403,'MEMBER_REQUIRED','Only a Member can revise a request.')
   if(c.req.method==='POST'&&c.req.path.startsWith('/api/requests/')&&!c.req.path.endsWith('/revisions')&&account.role!=='ADMIN')return fail(c,403,'ADMIN_REQUIRED','Only an Admin can review requests.')
@@ -398,6 +399,69 @@ app.post('/disposals',async c=>{
     return c.json({disposalId:result[3]?.meta.last_row_id,batchId:batch.stockroom_batch_id,quantity,remaining:batch.quantity_on_hand-quantity},201)
   }catch(error){const message=error instanceof Error?error.message:'';if(message.includes('UNIQUE'))return fail(c,409,'DUPLICATE_DISPOSAL','This disposal has already been recorded.');console.error(JSON.stringify({event:'disposal_failed',error:message}));return fail(c,message.includes('Batch stock changed')?409:500,message.includes('Batch stock changed')?'BATCH_STOCK_CHANGED':'DISPOSAL_FAILED',message.includes('Batch stock changed')?'Batch stock changed; refresh inventory before retrying.':'Could not record disposal; no partial inventory change was kept.')}
 })
+app.get('/archived-records',async c=>{
+  const actor=c.get('account')
+  if(actor.role!=='ADMIN')return fail(c,403,'ADMIN_REQUIRED','Only an Admin can view archived records.')
+  const [items,members]=await Promise.all([
+    c.env.DB.prepare(`SELECT p.id,p.item_code,p.item_name,p.unit,p.brand,p.store_location,COALESCE((SELECT SUM(b.quantity_on_hand) FROM batches b WHERE b.product_id=p.id),0) quantity,
+      (SELECT event.created_at FROM audit_events event WHERE event.target_type='ITEM' AND event.target_id=p.id AND event.event_type='ITEM_ARCHIVED' ORDER BY event.id DESC LIMIT 1) archived_at,
+      (SELECT event.actor_name FROM audit_events event WHERE event.target_type='ITEM' AND event.target_id=p.id AND event.event_type='ITEM_ARCHIVED' ORDER BY event.id DESC LIMIT 1) archived_by
+      FROM products p WHERE p.active=0 ORDER BY p.item_name COLLATE NOCASE,p.id`).all<{id:number;item_code:string;item_name:string;unit:string;brand:string|null;store_location:string|null;quantity:number;archived_at:string|null;archived_by:string|null}>(),
+    c.env.DB.prepare(`SELECT member.id,member.display_name,member.email,member.created_at,COALESCE(member.archived_at,
+      (SELECT event.created_at FROM audit_events event WHERE event.target_type='MEMBER' AND event.target_id=member.id AND event.event_type='MEMBER_ARCHIVED' ORDER BY event.id DESC LIMIT 1)) archived_at,
+      (SELECT event.actor_name FROM audit_events event WHERE event.target_type='MEMBER' AND event.target_id=member.id AND event.event_type='MEMBER_ARCHIVED' ORDER BY event.id DESC LIMIT 1) archived_by
+      FROM access_accounts member WHERE member.role='MEMBER' AND member.active=0 ORDER BY member.display_name COLLATE NOCASE,member.id`).all<{id:number;display_name:string;email:string;created_at:string;archived_at:string|null;archived_by:string|null}>()
+  ])
+  const records=[
+    ...items.results.map(item=>({type:'ITEM' as const,id:item.id,name:item.item_name,code:item.item_code,unit:item.unit,brand:item.brand??'',storeLocation:item.store_location??'',quantity:item.quantity,archivedAt:item.archived_at,archivedBy:item.archived_by,createdAt:null})),
+    ...members.results.map(member=>({type:'MEMBER' as const,id:member.id,name:member.display_name,email:member.email,unit:null,brand:null,storeLocation:null,quantity:null,archivedAt:member.archived_at,archivedBy:member.archived_by,createdAt:member.created_at}))
+  ].sort((left,right)=>(right.archivedAt??'').localeCompare(left.archivedAt??'')||left.name.localeCompare(right.name))
+  return c.json({records,count:records.length})
+})
+app.post('/archived-records/items/:id/restore',async c=>{
+  const actor=c.get('account')
+  if(actor.role!=='ADMIN')return fail(c,403,'ADMIN_REQUIRED','Only an Admin can restore archived records.')
+  const id=Number(c.req.param('id'))
+  if(!Number.isSafeInteger(id)||id<1)return fail(c,400,'VALIDATION_ERROR','Invalid item ID.')
+  const item=await c.env.DB.prepare('SELECT id,item_code,item_name,active FROM products WHERE id=?').bind(id).first<{id:number;item_code:string;item_name:string;active:number}>()
+  if(!item)return fail(c,404,'ITEM_NOT_FOUND','The archived item does not exist.')
+  if(item.active!==0)return fail(c,409,'ITEM_NOT_ARCHIVED','This item is already active.')
+  const dependencyCheck=await c.env.DB.prepare(`SELECT
+    (SELECT COUNT(*) FROM batches b LEFT JOIN products p ON p.id=b.product_id WHERE b.product_id=? AND p.id IS NULL)+
+    (SELECT COUNT(*) FROM stock_movements m LEFT JOIN batches b ON b.id=m.batch_id WHERE m.product_id=? AND (b.id IS NULL OR b.product_id<>m.product_id)) invalid_count`).bind(id,id).first<{invalid_count:number}>()
+  if((dependencyCheck?.invalid_count??0)>0)return fail(c,409,'ARCHIVE_DEPENDENCY_CONFLICT','The item has inconsistent stock history and cannot be restored safely.')
+  try{
+    const results=await c.env.DB.batch([
+      c.env.DB.prepare('UPDATE products SET active=1 WHERE id=? AND active=0').bind(id),
+      c.env.DB.prepare("INSERT INTO audit_events(actor_id,actor_name,event_type,target_type,target_id,summary) SELECT ?,?,'ITEM_RESTORED','ITEM',id,? FROM products WHERE id=? AND active=1 AND changes()=1").bind(actor.id,actor.display_name,`Restored item ${item.item_name} (${item.item_code}).`,id)
+    ])
+    if(results[0]?.meta.changes!==1||results[1]?.meta.changes!==1)return fail(c,409,'ITEM_RESTORE_CONFLICT','The item changed while it was being restored. Refresh and try again.')
+  }catch(error){console.error(JSON.stringify({event:'item_restore_failed',error:error instanceof Error?error.message:'unknown'}));return fail(c,500,'RESTORE_FAILED','Could not restore the item; no partial change was kept.')}
+  return c.json({restored:true,id,type:'ITEM'})
+})
+app.post('/archived-records/members/:id/restore',async c=>{
+  const actor=c.get('account')
+  if(actor.role!=='ADMIN')return fail(c,403,'ADMIN_REQUIRED','Only an Admin can restore archived records.')
+  const id=Number(c.req.param('id'))
+  if(!Number.isSafeInteger(id)||id<1)return fail(c,400,'VALIDATION_ERROR','Invalid Member ID.')
+  const member=await c.env.DB.prepare("SELECT id,display_name,email,active,archived_at FROM access_accounts WHERE id=? AND role='MEMBER'").bind(id).first<{id:number;display_name:string;email:string;active:number;archived_at:string|null}>()
+  if(!member)return fail(c,404,'MEMBER_NOT_FOUND','The archived Member account does not exist.')
+  if(member.active!==0||!member.archived_at)return fail(c,409,'MEMBER_NOT_ARCHIVED','This Member account is not archived.')
+  const dependencyCheck=await c.env.DB.prepare(`SELECT COUNT(*) invalid_count FROM access_sessions session
+    LEFT JOIN access_accounts account ON account.id=session.account_id WHERE session.account_id=? AND account.id IS NULL`).bind(id).first<{invalid_count:number}>()
+  if((dependencyCheck?.invalid_count??0)>0)return fail(c,409,'ARCHIVE_DEPENDENCY_CONFLICT','The Member account has inconsistent session history and cannot be restored safely.')
+  try{
+    const results=await c.env.DB.batch([
+      c.env.DB.prepare("UPDATE access_accounts SET active=1,archived_at=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=? AND role='MEMBER' AND active=0 AND archived_at IS NOT NULL").bind(id),
+      c.env.DB.prepare("INSERT INTO audit_events(actor_id,actor_name,event_type,target_type,target_id,summary) SELECT ?,?,'MEMBER_RESTORED','MEMBER',id,? FROM access_accounts WHERE id=? AND role='MEMBER' AND active=1 AND archived_at IS NULL AND changes()=1").bind(actor.id,actor.display_name,`Restored Member account ${member.display_name}.`,id)
+    ])
+    if(results[0]?.meta.changes!==1||results[1]?.meta.changes!==1)return fail(c,409,'MEMBER_RESTORE_CONFLICT','The Member account changed while it was being restored. Refresh and try again.')
+  }catch(error){
+    if(error instanceof Error&&error.message.includes('UNIQUE'))return fail(c,409,'MEMBER_RESTORE_CONFLICT','Another account already uses this email; the archived account was not changed.')
+    console.error(JSON.stringify({event:'member_restore_failed',error:error instanceof Error?error.message:'unknown'}));return fail(c,500,'RESTORE_FAILED','Could not restore the Member account; no partial change was kept.')
+  }
+  return c.json({restored:true,id,type:'MEMBER'})
+})
 app.get('/inventory',async c=>{
   const actor=c.get('account')
   try{
@@ -417,12 +481,20 @@ app.get('/inventory',async c=>{
   }catch(e){console.error(JSON.stringify({event:'inventory_read_failed',error:e instanceof Error?e.message:'unknown'}));return fail(c,500,'INVENTORY_READ_FAILED','Could not load local inventory. Confirm the local database is initialized.')}
 })
 app.patch('/items/:id/archive',async c=>{
+  const actor=c.get('account')
+  if(actor.role!=='ADMIN')return fail(c,403,'ADMIN_REQUIRED','Only an Admin can archive items.')
   const id=Number(c.req.param('id'))
   if(!Number.isSafeInteger(id)||id<1)return fail(c,400,'VALIDATION_ERROR','Invalid item ID.')
   const item=await c.env.DB.prepare('SELECT id,item_name,active FROM products WHERE id=?').bind(id).first<{id:number;item_name:string;active:number}>()
   if(!item)return fail(c,404,'ITEM_NOT_FOUND','The item does not exist.')
   if(item.active!==1)return fail(c,409,'ITEM_ALREADY_ARCHIVED','This item is already archived.')
-  await c.env.DB.prepare('UPDATE products SET active=0 WHERE id=? AND active=1').bind(id).run()
+  try{
+    const results=await c.env.DB.batch([
+      c.env.DB.prepare('UPDATE products SET active=0 WHERE id=? AND active=1').bind(id),
+      c.env.DB.prepare("INSERT INTO audit_events(actor_id,actor_name,event_type,target_type,target_id,summary) SELECT ?,?,'ITEM_ARCHIVED','ITEM',id,? FROM products WHERE id=? AND active=0 AND changes()=1").bind(actor.id,actor.display_name,`Archived item ${item.item_name}.`,id)
+    ])
+    if(results[0]?.meta.changes!==1||results[1]?.meta.changes!==1)return fail(c,409,'ITEM_ARCHIVE_CONFLICT','The item changed while it was being archived. Refresh and try again.')
+  }catch(error){console.error(JSON.stringify({event:'item_archive_failed',error:error instanceof Error?error.message:'unknown'}));return fail(c,500,'ARCHIVE_FAILED','Could not archive the item; no partial change was kept.')}
   return c.json({id,active:false})
 })
 app.patch('/items/:id',async c=>{
