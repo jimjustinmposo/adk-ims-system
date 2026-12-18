@@ -1,15 +1,15 @@
 # Business Requirements
 
-**Status:** Phase 1 draft; Member approval workflow confirmed, operational policies remain to review.
+**Status:** Updated for direct Member receipt/issue posting; approval remains for configured master-data requests.
 
 ## Problem and solution
-The stockroom needs reliable records of approved stock received and issued, current quantities, expiry visibility, and movement accountability. The application will provide an approved inventory ledger and a review queue so Member-submitted changes cannot silently alter official stock or master records.
+The stockroom needs reliable records of stock received and issued, current quantities, expiry visibility, and movement accountability. Normal receipts and issues post directly to the shared inventory with authenticated actor attribution; Admins monitor the ledger. The review queue remains for approval-gated requests such as item additions.
 
 ## Objectives
 1. Make approved balances and expiring stock easy to inspect.
 2. Preserve traceable receipt/issue history and actor attribution.
 3. Prevent negative balances and unsafe issue allocations.
-4. Require Admin review before Member-submitted records change approved data.
+4. Allow Members to post normal receipts and issues directly while retaining Admin review for approval-gated request types.
 5. Allow declined requests to be corrected and resubmitted without erasing history.
 6. Provide useful, filterable and exportable reports.
 
@@ -17,11 +17,11 @@ The stockroom needs reliable records of approved stock received and issued, curr
 - Quantities are positive whole numbers; issued stock must be available and cannot make balances negative.
 - Every approved receipt creates a unique stockroom batch ID separate from any supplier batch number.
 - Approved issue allocation uses FEFO among eligible batches.
-- Members may submit new items, suppliers, receipts, issues, and revision requests; these remain pending and do not affect approved records/balances until Admin approval.
-- Approval effects are atomic. Before approving an issue, revalidate current stock and FEFO allocation; pending issues do not reserve stock.
+- Members may post normal receipts and issues directly; item and other configured approval-gated requests remain pending and do not affect approved records/balances until Admin approval.
+- Receipt/issue transaction, batch, movement, and balance effects are atomic. Issues validate current eligible stock and use FEFO; insufficient or concurrently changed stock fails without partial changes.
 - Declined submissions remain in history. The submitting Member may revise and resubmit; each revision and decision is auditable.
 - Members can view approved inventory and reports but cannot directly edit/delete approved records, approve requests, or manage accounts.
-- Admin manages accounts and approves/declines Member requests. Admin may directly create approved records; “all additions need approval” is interpreted to mean Member-submitted additions because Admin is the approving role. Confirm before implementation.
+- Admin manages accounts and approves/declines approval-gated requests. Admin monitors the movement ledger; Members and Admins can post normal receipts/issues directly.
 - Posted movements are immutable in the normal workflow; corrections use a reasoned reversal/compensating transaction.
 - One company and one stock location for the MVP; report date display is DD-MM-YYYY in Asia/Dubai.
 - Workers + D1 are the chosen platform direction; local development and remote/production databases must remain isolated.
@@ -29,10 +29,10 @@ The stockroom needs reliable records of approved stock received and issued, curr
 ## Acceptance outcomes
 - Unauthenticated requests cannot read protected inventory or submit/decide requests.
 - Admin can create/manage Member accounts; Member cannot reach account-management or review actions by direct API calls.
-- Member submission creates only a pending request; approved catalogue, balances, and ledger remain unchanged until Admin approves.
-- Admin approval creates the intended item/supplier/receipt/issue exactly once and retains actor and decision history.
+- Member item submission creates only a pending request; approved catalogue remains unchanged until Admin approves.
+- Member/Admin receipt or issue posts exactly once, records the authenticated actor, and updates batch balances and ledger atomically.
 - Admin decline changes no approved data; Member can revise/resubmit; prior version and decline remain auditable.
-- Issue request is safely rejected at approval if current eligible stock is insufficient, without partial stock changes.
+- Direct issue is safely rejected if current eligible stock is insufficient, without partial stock changes.
 - FEFO batch changes, movements, and running balances reconcile.
 - Reports show approved data only and enforce the same server-side access policy.
 - Loading, empty, validation, unavailable, conflict, and permission-denied states have clear recovery guidance.

@@ -1,6 +1,6 @@
 # Functional Requirements
 
-**Status:** Phase 1 draft with owner-confirmed review workflow. Implementation awaits Phase 1 approval and schema inspection.
+**Status:** Local implementation supports direct stock receipts/issues by Admin and Member; Admin monitors committed movements. Approval remains for master-data requests.
 
 ## Authentication and accounts
 - **MUST:** Sign-in/sign-out with server-managed, revocable sessions and protected application/API routes.
@@ -10,8 +10,8 @@
 - **MUST:** Enforce authorization on every API path, including list, detail, export, request submit, decision, and account operations.
 
 ## Role-based request and approval workflow
-- **MUST:** Members can view approved inventory; submit requests for item, receipt, and issue records; and add suppliers directly to the approved supplier directory.
-- **MUST:** Member submissions are persisted with `PENDING` status and have no effect on approved records, stock quantities, or posted movement reports before approval.
+- **MUST:** Members can view approved inventory, post normal receipts and issues directly to shared stock, submit approval-gated item requests, and add suppliers directly to the approved supplier directory.
+- **MUST:** Approval-gated submissions are persisted with `PENDING` status and have no effect on approved records or stock balances before approval. Normal stock receipts/issues are not approval requests.
 - **MUST:** Admin-only review queue supports approve/decline with decision actor/time and retained history.
 - **MUST:** Declined requests remain read-only in Member request history; show the Admin's rejection note and preserve the request and decision history.
 - **MUST:** Admins may include a rejection note of up to 2,000 characters when declining a request. Members cannot revise or resubmit declined requests.
@@ -33,15 +33,15 @@
 - Alert horizon and low-stock thresholds require policy confirmation.
 
 ## Receipts
-- **MUST:** Capture date, item, positive whole-number quantity, unique server-generated stockroom batch ID, optional supplier batch number, optional/required-by-policy expiry, source/supplier, optional reference, server-derived recorder, and remarks.
-- **MUST:** Support multi-line receipt request; validate complete request and approve atomically.
-- **MUST:** Member receipt remains pending until approval. Approval creates batch, transaction, ledger entries, and balances atomically.
+- **MUST:** Capture date, item, positive whole-number quantity, unique server-generated stockroom batch ID, optional supplier batch number, optional expiry, source/supplier, optional reference, server-derived recorder, and remarks.
+- **MUST:** Support multi-line direct receipt; validate all lines and atomically create batches, transaction, ledger entries, and balances.
+- **MUST:** Admin and Member receipts post directly without approval; preserve idempotency and attribute the posting to the authenticated account.
 
 ## Issues
-- **MUST:** Capture issue date, item, positive whole-number quantity, destination/recipient, optional reference, server-derived requester/recorder, and remarks.
-- **MUST:** Member issue remains pending and does not reserve or deduct stock.
-- **MUST:** At Admin approval, validate current eligible quantity, allocate FEFO, and atomically commit batch deductions and immutable movement entries.
-- **MUST:** If stock is insufficient at decision time, do not partially approve or mutate balances; provide a recoverable conflict for Admin review.
+- **MUST:** Capture issue date, item, positive whole-number quantity, destination/recipient, optional reference, server-derived recorder, and remarks.
+- **MUST:** Admin and Member issues post directly without approval; validate available eligible stock and allocate dated batches FEFO, then no-expiry batches.
+- **MUST:** Preserve idempotency and atomically commit batch deductions and immutable movement entries attributed to the authenticated account.
+- **MUST:** If eligible stock is insufficient or changed during processing, do not partially commit; return a recoverable conflict.
 
 ## Reports
 - **MUST:** Movement ledger contains Date, Item Code, Item Name, Unit, Brand, Ref., Expiry Date, Received, Issued, Item Balance, Received from / Issued to, Recorded by, Remarks.

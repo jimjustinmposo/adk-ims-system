@@ -1,11 +1,11 @@
 # User Roles and Permissions
 
-**Status:** Phase 1 draft updated with owner-confirmed approval workflow; implementation must wait for Phase 1 approval.
+**Status:** Updated for direct Member stock receipts/issues with Admin monitoring; approval remains for other request types.
 
 ## Roles
 
 - **Admin:** Authenticated user with authority to create/manage Member accounts, create or maintain approved master data directly, review pending requests, and view approved inventory and reports.
-- **Member:** Authenticated user who can view approved inventory and submit requests to add or change records. A Member cannot directly change approved records, approve requests, or delete records.
+- **Member:** Authenticated user who can view inventory, directly post normal stock receipts and issues, and submit approval-gated requests. A Member cannot change approved master data, approve requests, or delete records.
 
 ## Permission matrix
 
@@ -17,7 +17,7 @@
 | Create, disable, or reset Member accounts; grant Admin | Yes | No |
 | Add item or supplier directly | Yes | Submit pending request only (supplier requests may include optional contact person and number) |
 | Edit approved item or supplier | Yes, audited | No; submit new records for Admin approval |
-| Submit stock receipt or issue | Yes (direct Admin workflow) | Pending request only |
+| Post a normal receipt or issue directly to the stock ledger | Yes | Yes; attributed to signed-in Member |
 | Approve or decline requests | Yes, excluding own submissions by default | No |
 | View declined request and rejection note | Not applicable | Yes; read-only |
 | Edit/delete approved stock movements or history | No direct edits/deletes; use audited correction/reversal workflow | No |
@@ -25,9 +25,9 @@
 
 ## Approval workflow
 
-1. Member submits an item, receipt, or issue request. Server validates the input and stores an immutable request snapshot with status `PENDING`; it does not create/alter approved master data or stock balances. Members may add suppliers directly through the approved supplier directory workflow.
-2. An Admin reviews the request and may approve or decline it with an optional/required decision note (final policy to confirm). The requester cannot approve their own submission by default.
-3. Approval and its data effect must commit atomically. Item approvals create approved master records. Receipt approval creates the batch, transaction, movements, and balance effects. Issue approval rechecks stock and FEFO eligibility at approval time; an issue request does not reserve or deduct stock while pending. If stock is no longer sufficient, approval fails safely and the Admin declines with an explanatory note.
+1. Members post normal stock receipts and issues directly. The server validates each operation and atomically records the transaction, immutable movements, and balance changes with actor attribution from the signed-in session. Admin monitors these posted movements in the stock ledger; no Admin approval is needed. Item requests and other configured approval-gated requests remain pending until reviewed. Members may add suppliers directly through the approved supplier directory workflow.
+2. An Admin reviews approval-gated requests (such as item requests) and may approve or decline them with the configured decision note. The requester cannot approve their own request by default.
+3. Approval and its data effect must commit atomically. Item approvals create approved master records. Direct receipts create batches, transactions, movements, and balance effects; direct issues validate current stock, allocate FEFO, and atomically commit batch deductions and movements.
  4. A decline leaves approved data unchanged and retains the request and decision history. The Member sees the Admin's rejection note and cannot edit or resubmit the declined request.
  5. Decisions are append-only audit events. Previously approved effects are corrected through a separate reversal/correction flow, not by editing request history.
 
@@ -37,7 +37,7 @@
 - Members may read only approved inventory and submit requests. They may view their own request history and current review status; whether Members can see other Members' requests remains a policy question (default: no).
 - Only Admin may list all pending requests, make decisions, and manage accounts. Enforce this on the API as well as in navigation/UI.
 - Validate status transitions server-side; reject duplicate decisions, unauthorized own-approval, disabled accounts, and unauthorized routes. Declined requests cannot be revised or resubmitted.
-- Preserve actor ID and display-name snapshot with each request, decision, and committed movement.
+40 | Preserve actor ID where available and a display-name snapshot with each request, decision, and committed movement.
 
 ## Authentication/account lifecycle
 

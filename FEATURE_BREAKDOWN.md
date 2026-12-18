@@ -1,15 +1,15 @@
 # Feature Breakdown
 
-**Status:** Phase 1 draft; must be reviewed with the owner before Phase 2.
+**Status:** Updated for direct Member stock receipt/issue posting; Admin approval remains for configured request types.
 
 ## Core features
 1. **Identity and access:** Admin/Member sign-in, server-side sessions, logout, Admin-only account administration, authorization at every API boundary.
-2. **Request workflow:** Member submissions and revisions for items, suppliers, receipts, and issues; pending queue; Admin approve/decline; retained revision/decision history.
+2. **Approval workflow:** Member submissions for approval-gated records such as items; Admin approve/decline; retained request and decision history.
 3. **Approved item catalogue:** Searchable items with code, name, unit, brand, minimum stock, and active state.
 4. **Supplier directory:** Approved supplier records linked to receipts where supported by verified schema.
 5. **Batch inventory:** Unique stockroom batch IDs, supplier batch reference, expiry, and nonnegative integer on-hand balance.
-6. **Receipt:** Single/multi-line request; pending Member requests do not create stock; Admin approval atomically adds batch and ledger activity.
-7. **Issue:** Pending Member request; approval-time stock revalidation, FEFO allocation, and atomic movement/balance update.
+6. **Receipt:** Admins and Members directly post single/multi-line receipts; authenticated actor, idempotency, and atomic batch/ledger updates.
+7. **Issue:** Admins and Members directly post issues with current stock validation, FEFO allocation, authenticated actor, idempotency, and atomic movement/balance updates.
 8. **Dashboard:** Approved balances, low-stock and expiry indicators, recent committed movements.
 9. **Reports:** Approved movement ledger, item/batch and date filters, pagination, sorting, spreadsheet exports.
 

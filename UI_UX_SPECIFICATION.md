@@ -15,8 +15,9 @@
 - Proposed desktop data tables, mobile card/scroll treatment; preserve essential column labels and actions.
 
 ## Key workflows
-- Member request: choose item/supplier/receipt/issue → enter and validate details → submit → show pending status and request reference. No approved balance changes on submission.
-- Admin review: inspect request and revision history → approve or decline with decision note per policy → show committed effect or decline reason. Issue approval rechecks current eligible stock and FEFO; conflicts explain that no stock was changed.
+- Member receipt/issue: enter and validate transaction details → submit directly → show posted result and refresh shared inventory. Admin monitors posted movements in the ledger; no approval request is created.
+- Approval-gated request: submit only a configured request type (such as a new item) → show pending status and request reference. No approved data changes until Admin review.
+- Admin review: inspect approval-gated request and history → approve or decline with decision note per policy → show committed effect or decline reason. Normal receipts/issues are already posted directly; issue conflicts explain that no stock was changed.
 - Declined request: Member sees the declined status and the Admin's rejection note in read-only request history; no edit or resubmit action is available.
 - Access Control: Admin creates or manages Member account; never expose account management to Members.
 - Reports: show approved/committed data only, with filters, pagination/sort, and authorized spreadsheet export.

@@ -22,24 +22,25 @@ Browser (untrusted)
   -> safe response; UI refreshes approved state/request status
 ```
 
-Database access and secrets remain in the Worker. The browser submits Member requests but cannot choose a trusted actor/role or directly mutate approved records. Approved reports exclude pending requests. Admin review routes are separately protected.
+Database access and secrets remain in the Worker. The browser cannot choose a trusted actor/role. Normal receipt/issue forms post directly through authenticated endpoints; other configured approval-gated requests remain separate from approved records. Admin review routes are separately protected.
 
 ## Modules and responsibilities
 - **Auth/session:** login, logout, session lookup/revocation, initial-admin workflow, password setup/reset; actor context created only after server validation.
 - **Authorization:** reusable server-side checks for authenticated, Member, Admin, request owner, and decision scope.
 - **Requests/review:** typed request validation, immutable revisions, status transitions, review decisions, idempotency and audit.
-- **Inventory domain:** item/supplier rules, receipt/batch creation, FEFO issue approval, balance/ledger invariants.
+- **Inventory domain:** item/supplier rules, direct receipt/batch posting, FEFO issue posting, balance/ledger invariants.
 - **Reports:** approved data queries, filters/pagination, date formatting and authorized exports.
-- **UI:** sign-in, workspace, request submission/history, Admin Access Control, Admin approval queue, stock and report pages.
+- **UI:** sign-in, workspace, approval-gated request history, Admin Access Control and review queue, direct receipt/issue forms, stock and report pages.
 
 Keep a modular monolith. No queue or microservice is justified for the current single-company MVP; reconsider only if measured operational need arises.
 
-## Approval consistency model
-- Member POST creates a pending request, not an approved object or stock movement.
+## Direct posting and approval consistency
+- Normal Member receipt/issue POST atomically writes the stock transaction, batches/movements, and balances; the authenticated account supplies the actor. Account-scoped idempotency prevents repeated submission effects.
+- Approval-gated Member POST creates a pending request, not an approved object or stock movement.
 - A declined request may be resubmitted only by its owner with a validated new payload and the expected latest revision; append the immutable snapshot, transition, and audit event in one D1 batch.
 - Admin decision is bound to a specific request revision and is applied once. Request status, immutable decision/audit record, and approved business effect commit together.
-- A receipt approval creates the batch and associated transaction/movement effects atomically.
-- An issue approval rechecks current eligible stock, allocates FEFO deterministically, and commits deductions/movements atomically. No stock reservation while pending. If availability changed, return a safe conflict and make no partial updates.
+- Direct receipts create batches and associated transaction/movement effects atomically.
+- Direct issues check current eligible stock, allocate FEFO deterministically, and commit deductions/movements atomically. If availability changed, return a safe conflict and make no partial updates.
 - Declined request revision/resubmission preserves old content and decisions. Approval effect is not overwritten; corrections require audited compensation.
 - D1 batch/transaction guarantees and trigger interactions must be verified locally against actual schema before depending on them.
 
@@ -56,8 +57,8 @@ Keep a modular monolith. No queue or microservice is justified for the current s
 
 ## Architecture decisions
 1. **Keep Workers + D1 + React/Vite/Hono scaffold.** Alternative: conventional Node/Postgres. Reason: owner-selected Cloudflare and existing scaffold. Consequence: verify runtime support and D1 atomicity before auth and stock workflows rely on it.
-2. **Stage Member records as requests, separate from approved data.** Alternative: write immediately and mark records unapproved. Reason: avoids accidental visibility/use and pending issue deductions. Consequence: request/revision/decision persistence is required.
-3. **Issue allocation at approval time; no reservation.** Alternative: reserve stock when submitted. Reason: simpler availability integrity and fewer stale reservations. Consequence: a pending request can become unapprovable; Admin gets a conflict and can decline/request revision.
+2. **Directly post ordinary receipts/issues; stage other Member requests.** Alternative: stage all changes. Reason: owner-approved workflow requires direct stock posting with Admin monitoring while retaining approval for other request types. Consequence: server-side idempotency, actor attribution, and atomic stock updates are required.
+3. **Issue allocation at posting time; no reservation.** Alternative: reserve stock when submitted. Reason: normal issues post directly. Consequence: current eligible stock and FEFO allocation must be revalidated on every posting.
 
 ## Revisit triggers
 - Actual remote schema or triggers are incompatible with safe approval/ledger guarantees.

@@ -33,12 +33,19 @@ Account bootstrap, credential setup/reset contract, session implementation/stora
 | GET | `/api/reports/items` | Approved item report/export | Authenticated |
 | GET | `/api/reports/expiry` | Approved expiry report | Authenticated |
 
-## Member submissions (proposed resource contract)
+## Stock posting (implemented direct workflow)
+| Method | Path | Purpose | Access |
+|---|---|---|---|
+| POST | `/api/receipts` | Atomically post a validated single/multi-line receipt, create batches and ledger movements; expiry is optional | Authenticated Admin or Member; idempotency key; actor derived from session |
+| POST | `/api/issues` | Atomically post a validated multi-line issue with FEFO batch allocation and ledger movements | Authenticated Admin or Member; idempotency key; actor derived from session |
+
+Admin monitors completed receipt/issue movements through the inventory ledger and reports; neither operation waits for approval. Insufficient or changed stock and duplicate submissions return a recoverable `409` without partial stock changes.
+
+## Approval-gated submissions (implemented resource contract)
 | Method | Path | Purpose | Access |
 |---|---|---|---|
 | POST | `/api/requests/suppliers` | Submit supplier name and optional contact person/number for review | Legacy request type; new supplier creation uses `POST /api/suppliers` |
-| POST | `/api/requests/receipts` | Submit single/multi-line receipt request | Member; Admin behavior TBD |
-| POST | `/api/requests/issues` | Submit issue request | Member; Admin behavior TBD |
+| | POST | `/api/requests` | Submit approval-gated item or supplier request | Member only; receipt/issue requests are not used for normal stock posting |
 | GET | `/api/requests/mine` | Own request history/status | Member; Admin may also use |
 
 The Worker additionally exposes `GET /api/requests` (Admin sees the review queue; Member sees only their own history), `POST /api/requests` (Member submission), `POST /api/requests/{id}/decision` (Admin approve/decline), `GET /api/audit-events` (Admin only), and `GET/POST /api/auth/members` plus `POST /api/auth/members/{id}/archive` (Admin only). These local-prototype routes are the implemented contract; the logical paths in the earlier tables remain architectural naming proposals.
@@ -52,7 +59,7 @@ The Worker additionally exposes `GET /api/requests` (Admin sees the review queue
 - Still unverified end-to-end: receipt and issue approval ledger effects, insufficient-stock issue rejection/no-partial-write, cross-origin mutation denial, account disable/session revocation, and browser interaction tests.
 - Bundle diagnosis: the build emits a 477,199-byte `esm-CL-*.js` chunk despite lazy-loading the scanner. Replacing the shared Lucide barrel with per-icon imports did not change it; current evidence does not justify attributing that chunk to Lucide. Main client JS is 320,286 bytes (91,680 bytes gzip). A sourcemap-based module attribution is still needed before further optimization.
 
-Submission response returns request ID, `PENDING` status, creation time, and safe summary. It does not represent approved data and must not mutate balances or approved tables. Request payloads are typed by request kind and validated server-side.
+Approval-request submission returns request details with `PENDING` status. Such requests do not mutate approved inventory. Normal receipts/issues instead use the direct stock-posting endpoints above.
 
 Declined requests are read-only and cannot be revised or resubmitted. Member request history shows the recorded Admin rejection note or “No rejection note provided.” Older revision records remain preserved as historical data and are no longer writable through the API.
 
