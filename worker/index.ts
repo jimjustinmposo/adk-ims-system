@@ -144,6 +144,7 @@ app.use('*',async(c,next)=>{
   if(c.req.method==='GET'&&adminOnlyGetPaths.includes(c.req.path)&&account.role!=='ADMIN')return fail(c,403,'ADMIN_REQUIRED','Only an Admin can access this resource.')
   if(c.req.method==='POST'&&['/items','/suppliers','/auth/members'].includes(c.req.path.replace('/api',''))&&account.role!=='ADMIN')return fail(c,403,'ADMIN_REQUIRED','Only an Admin can make this change.')
   if(c.req.method==='PATCH'&&c.req.path.startsWith('/api/items/')&&account.role!=='ADMIN')return fail(c,403,'ADMIN_REQUIRED','Only an Admin can archive items.')
+  if(c.req.method==='DELETE'&&c.req.path.startsWith('/api/items/')&&account.role!=='ADMIN')return fail(c,403,'ADMIN_REQUIRED','Only an Admin can permanently delete items.')
   if(c.req.method==='POST'&&c.req.path.startsWith('/api/archived-records/')&&account.role!=='ADMIN')return fail(c,403,'ADMIN_REQUIRED','Only an Admin can restore archived records.')
   if(c.req.method==='POST'&&c.req.path==='/api/requests'&&account.role!=='MEMBER')return fail(c,403,'MEMBER_REQUIRED','Only a Member can submit approval requests.')
   if(c.req.path.startsWith('/api/member/pinned-items')&&account.role!=='MEMBER')return fail(c,403,'MEMBER_REQUIRED','Only Members can manage their own pinned items.')
@@ -516,6 +517,39 @@ app.get('/inventory',async c=>{
       c.env.DB.prepare('SELECT id,name,contact_person,contact_number,active FROM suppliers ORDER BY name').all<{id:number;name:string;contact_person:string|null;contact_number:string|null;active:number}>()])
   return c.json({products:products.results.map(p=>({id:p.id,code:p.item_code,name:p.item_name,unit:p.unit,brand:p.brand??'—',minimum:p.minimum_stock,storeLocation:p.store_location??'',openingBalance:p.opening_balance,quantity:p.quantity})),batches:batches.results.map(b=>({id:b.id,productId:b.product_id,batchId:b.stockroom_batch_id,supplierBatch:b.supplier_batch_number??'—',expiry:b.expiry_date??'',quantity:b.quantity_on_hand})),movements:movements.results.map(m=>({id:m.id,date:m.movement_date,productId:m.product_id,batchId:m.stockroom_batch_id,type:m.movement_type==='OPENING'?'OPENING':m.movement_type==='RECEIVED'?'RECEIVED':m.movement_type==='DISPOSAL'?'DISPOSAL':m.movement_type==='REVERSAL_IN'?'REVERSAL_IN':m.movement_type==='REVERSAL_OUT'?'REVERSAL_OUT':'ISSUED',quantity:m.quantity,party:m.counterparty,reference:m.reference_number??'',recordedBy:m.recorded_by,remarks:actor.role==='ADMIN'||m.transaction_type!=='REVERSAL'?m.remarks??'':'',balance:m.item_balance,transactionId:m.transaction_id,transactionType:m.transaction_type,linkedSourceTransactionId:m.corrects_transaction_id,status:m.transaction_status,effectiveQuantity:m.effective_quantity,isPrimaryTransactionMovement:m.is_primary_transaction_movement===1})),suppliers:suppliers.results.map(s=>({id:s.id,name:s.name,contactPerson:s.contact_person??'—',contactNumber:s.contact_number??'—',active:s.active===1}))})
   }catch(e){console.error(JSON.stringify({event:'inventory_read_failed',error:e instanceof Error?e.message:'unknown'}));return fail(c,500,'INVENTORY_READ_FAILED','Could not load local inventory. Confirm the local database is initialized.')}
+})
+app.delete('/items/:id',async c=>{
+  const actor=c.get('account')
+  if(actor.role!=='ADMIN')return fail(c,403,'ADMIN_REQUIRED','Only an Admin can permanently delete items.')
+  const id=Number(c.req.param('id'))
+  if(!Number.isSafeInteger(id)||id<1)return fail(c,400,'VALIDATION_ERROR','Invalid item ID.')
+  const item=await c.env.DB.prepare('SELECT id,item_name,item_code,active FROM products WHERE id=?').bind(id).first<{id:number;item_name:string;item_code:string;active:number}>()
+  if(!item)return fail(c,404,'ITEM_NOT_FOUND','The item does not exist.')
+  if(item.active!==1)return fail(c,409,'ITEM_NOT_ACTIVE','Only active items can be permanently deleted from the catalogue.')
+  try{
+    const results=await c.env.DB.batch([
+      c.env.DB.prepare(`DELETE FROM products WHERE id=? AND active=1
+        AND NOT EXISTS(SELECT 1 FROM batches batch WHERE batch.product_id=products.id)
+        AND NOT EXISTS(SELECT 1 FROM stock_movements movement WHERE movement.product_id=products.id)
+        AND NOT EXISTS(SELECT 1 FROM disposals disposal WHERE disposal.product_id=products.id)
+        AND NOT EXISTS(SELECT 1 FROM member_pinned_items pin WHERE pin.product_id=products.id)
+        AND NOT EXISTS(SELECT 1 FROM audit_events event WHERE event.target_type='ITEM' AND event.target_id=products.id)
+        AND NOT EXISTS(SELECT 1 FROM inventory_request_revisions revision WHERE
+          json_extract(revision.payload_json,'$.productId')=products.id OR
+          json_extract(revision.payload_json,'$.code')=products.item_code OR
+          EXISTS(SELECT 1 FROM json_each(revision.payload_json,'$.items') line WHERE
+            json_extract(line.value,'$.productId')=products.id OR json_extract(line.value,'$.code')=products.item_code))`).bind(id),
+      c.env.DB.prepare(`INSERT INTO audit_events(actor_id,actor_name,event_type,target_type,target_id,summary)
+        SELECT ?,?,'ITEM_PERMANENTLY_DELETED','ITEM',?,? WHERE changes()=1`).bind(actor.id,actor.display_name,id,`Permanently deleted unused item ${item.item_name} (${item.item_code}).`)
+    ])
+    if(results[0]?.meta.changes!==1)return fail(c,409,'ITEM_HAS_DEPENDENCIES','This item has stock, pins, requests, or audit history and cannot be permanently deleted. Archive it to retain its records.')
+    if(results[1]?.meta.changes!==1)return fail(c,500,'ITEM_DELETE_AUDIT_FAILED','The item deletion could not be recorded; no partial change was kept.')
+  }catch(error){
+    if(error instanceof Error&&/FOREIGN KEY constraint failed/i.test(error.message))return fail(c,409,'ITEM_HAS_DEPENDENCIES','This item has stock or historical records and cannot be permanently deleted. Archive it to retain its records.')
+    console.error(JSON.stringify({event:'item_permanent_delete_failed',error:error instanceof Error?error.message:'unknown'}))
+    return fail(c,500,'ITEM_DELETE_FAILED','Could not permanently delete the item; no partial change was kept.')
+  }
+  return c.json({deleted:true,id})
 })
 app.patch('/items/:id/archive',async c=>{
   const actor=c.get('account')

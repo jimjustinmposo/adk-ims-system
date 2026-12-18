@@ -191,3 +191,6 @@
 @media(max-width:760px){.member-pin-picker{padding:0 13px 13px}.member-pin-result{align-items:flex-start;padding:10px}.member-pin-result .button{min-height:40px}}
 .member-transactions-panel{grid-column:1/-1}
 @media(max-width:760px){.member-transactions-panel{grid-column:auto}}
+.product-delete-button{border-color:#dc2626;background:#dc2626;color:#fff}
+.product-delete-button:hover:not(:disabled){border-color:#b91c1c;background:#b91c1c;color:#fff}
+.product-delete-button:disabled{opacity:.65;cursor:wait}
