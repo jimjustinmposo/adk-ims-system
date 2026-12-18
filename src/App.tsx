@@ -24,9 +24,9 @@ const nav: { id: View; label: string; icon: IconName }[] = [
   { id: 'restock', label: 'Restock', icon: 'restock' },
   { id: 'issue', label: 'Issue stock', icon: 'issue' },
   { id: 'reports', label: 'Reports', icon: 'reports' },
-  { id: 'access', label: 'Access control', icon: 'users' },
   { id: 'audit', label: 'Trail logs', icon: 'audit' },
   { id: 'approvals', label: 'Requests', icon: 'approvals' },
+  { id: 'access', label: 'Access control', icon: 'users' },
 ]
 const pageTitle: Record<View, string> = { dashboard: 'Overview', items: 'Item catalogue', suppliers: 'Suppliers', restock: 'Receive stock', issue: 'Issue stock', reports: 'Stock reports', access: 'Create Member account', audit: 'Trail logs', approvals: 'Requests', expired: 'Expired Items' }
 const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dubai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
