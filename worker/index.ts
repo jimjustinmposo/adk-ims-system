@@ -5,14 +5,70 @@ type Env = { Bindings: { DB: D1Database; ADMIN_SETUP_KEY?: string }; Variables: 
 type Account = { id: number; display_name: string; email: string; password_hash: string; role: 'ADMIN' | 'MEMBER'; active: number }
 type ProductRow = { id:number; item_code:string; item_name:string; unit:string; brand:string|null; minimum_stock:number; store_location:string|null; opening_balance:number; quantity:number }
 type BatchRow = { id:number; product_id:number; stockroom_batch_id:string; supplier_batch_number:string|null; expiry_date:string|null; quantity_on_hand:number }
-type MovementRow = { id:number; movement_date:string; product_id:number; stockroom_batch_id:string; movement_type:string; quantity:number; counterparty:string; reference_number:string|null; recorded_by:string; remarks:string|null; item_balance:number }
+type MovementRow = { id:number; movement_date:string; product_id:number; stockroom_batch_id:string; movement_type:string; quantity:number; counterparty:string; reference_number:string|null; recorded_by:string; remarks:string|null; item_balance:number; transaction_id:number; transaction_type:string; corrects_transaction_id:number|null; transaction_status:string; effective_quantity:number; is_primary_transaction_movement:number }
+type AdjustmentEffect = { batchId:number; quantity:number; direction:'IN'|'OUT' }
+type AdjustmentPlan = { sourceMovementId:number; before:number; after:number; effects:AdjustmentEffect[] }
 
 const app = new Hono<Env>().basePath('/api')
 const fail = (c: Context<Env>, status: 400|401|403|404|409|500, code: string, message: string) => c.json({error:{code,message}}, status)
 const dateOnly = (v: unknown): v is string => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`))
+const stockBusinessDate = (at = new Date()) => new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Dubai',year:'numeric',month:'2-digit',day:'2-digit'}).format(at)
 const positiveInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0
+const nonNegativeInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0
 const getBody = async (c: Context<Env>) => { try { return await c.req.json<Record<string,unknown>>() } catch { return null } }
 const text = (v: unknown) => typeof v === 'string' ? v.trim() : ''
+const requireAdmin = (c: Context<Env>) => c.get('account').role === 'ADMIN' ? null : fail(c,403,'ADMIN_REQUIRED','Only an Admin can correct or reverse stock transactions.')
+const adjustmentKey = (accountId:number,clientKey:string) => `account:${accountId}:stock-adjustment:${clientKey}`
+const hasLaterExternalMovement = async (db:D1Database,sourceTransactionId:number,sourceMovementId:number,batchId:number) => Boolean(await db.prepare(`SELECT 1 FROM stock_movements m JOIN stock_transactions t ON t.id=m.transaction_id
+  WHERE m.batch_id=? AND m.id>? AND t.id<>? AND NOT EXISTS (
+    SELECT 1 FROM stock_transaction_adjustments adjustment
+    WHERE adjustment.adjustment_transaction_id=t.id AND adjustment.source_transaction_id=?
+  ) LIMIT 1`).bind(batchId,sourceMovementId,sourceTransactionId,sourceTransactionId).first())
+async function saveAdjustment(db:D1Database,source:{id:number;reference_number:string|null;counterparty:string},actor:Omit<Account,'password_hash'>,type:'CORRECTION'|'REVERSAL',reason:string,key:string,reference:string,stamp:string,plans:AdjustmentPlan[],summary:string) {
+  const movementDate=stockBusinessDate(new Date(stamp))
+  const statements:D1PreparedStatement[]=[
+    db.prepare("INSERT INTO stock_transactions(transaction_type,reference_number,counterparty,recorded_by,remarks,idempotency_key,created_at,corrects_transaction_id) VALUES('REVERSAL',?,?,?,?,?,?,?)").bind(reference,source.counterparty,actor.display_name,`${type}: ${reason}`,key,stamp,source.id),
+    db.prepare(`INSERT INTO stock_transaction_adjustments(source_transaction_id,adjustment_transaction_id,adjustment_type,reason,admin_id,admin_name,idempotency_key,created_at)
+      SELECT ?,id,?,?,?,?,?,? FROM stock_transactions WHERE idempotency_key=?`).bind(source.id,type,reason,actor.id,actor.display_name,key,stamp,key)
+  ]
+  for(const plan of plans){
+    const expected=plan.effects.reduce((sum,effect)=>sum+effect.quantity,0)
+    statements.push(db.prepare(`INSERT INTO stock_transaction_adjustment_targets(adjustment_id,source_movement_id,effective_quantity_before,effective_quantity_after,expected_effect_count,expected_effect_quantity)
+      SELECT id,?,?,?,?,? FROM stock_transaction_adjustments WHERE idempotency_key=?`).bind(plan.sourceMovementId,plan.before,plan.after,plan.effects.length,expected,key))
+    for(const effect of plan.effects){
+      const movementType=effect.direction==='IN'?'REVERSAL_IN':'REVERSAL_OUT'
+      const current=await db.prepare('SELECT quantity_on_hand FROM batches WHERE id=?').bind(effect.batchId).first<{quantity_on_hand:number}>(),expectedCurrent=current?.quantity_on_hand??-1
+      statements.push(db.prepare(`INSERT INTO stock_movements(transaction_id,product_id,batch_id,movement_type,quantity,movement_date,item_balance,created_at)
+        SELECT t.id,b.product_id,b.id,?,?,?,(SELECT COALESCE(SUM(quantity_on_hand),0) FROM batches WHERE product_id=b.product_id)+?,?
+        FROM stock_transactions t JOIN batches b ON b.id=? AND b.product_id=(SELECT product_id FROM stock_movements WHERE id=?)
+        WHERE t.idempotency_key=? AND b.quantity_on_hand=? AND EXISTS(SELECT 1 FROM products p WHERE p.id=b.product_id AND p.active=1)
+          AND (?='OUT' OR b.expiry_date IS NULL OR date(b.expiry_date)>=date(?))
+          AND NOT EXISTS(SELECT 1 FROM stock_movements later JOIN stock_transactions later_transaction ON later_transaction.id=later.transaction_id
+            WHERE later.batch_id=b.id AND later.id>? AND later_transaction.id<>? AND NOT EXISTS(
+              SELECT 1 FROM stock_transaction_adjustments previous WHERE previous.adjustment_transaction_id=later_transaction.id AND previous.source_transaction_id=?
+            ))`).bind(movementType,effect.quantity,movementDate,effect.direction==='IN'?effect.quantity:-effect.quantity,stamp,effect.batchId,plan.sourceMovementId,key,expectedCurrent,effect.direction,movementDate,plan.sourceMovementId,source.id,source.id))
+      if(effect.direction==='IN'){
+        statements.push(db.prepare(`UPDATE batches SET quantity_on_hand=quantity_on_hand+? WHERE id=? AND product_id=(SELECT product_id FROM stock_movements WHERE id=?) AND quantity_on_hand=? AND (expiry_date IS NULL OR date(expiry_date)>=date(?)) AND EXISTS(SELECT 1 FROM products p WHERE p.id=batches.product_id AND p.active=1) AND changes()=1`).bind(effect.quantity,effect.batchId,plan.sourceMovementId,expectedCurrent,movementDate))
+      }else{
+        statements.push(db.prepare(`UPDATE batches SET quantity_on_hand=quantity_on_hand-? WHERE id=? AND product_id=(SELECT product_id FROM stock_movements WHERE id=?) AND quantity_on_hand=? AND quantity_on_hand>=? AND EXISTS(SELECT 1 FROM products p WHERE p.id=batches.product_id AND p.active=1) AND changes()=1`).bind(effect.quantity,effect.batchId,plan.sourceMovementId,expectedCurrent,effect.quantity))
+      }
+      statements.push(db.prepare(`INSERT INTO stock_transaction_adjustment_effects(target_id,adjustment_movement_id,quantity)
+        SELECT target.id,m.id,? FROM stock_transaction_adjustment_targets target
+        JOIN stock_transaction_adjustments adjustment ON adjustment.id=target.adjustment_id
+        JOIN stock_movements m ON m.transaction_id=adjustment.adjustment_transaction_id AND m.batch_id=? AND m.movement_type=?
+        WHERE adjustment.idempotency_key=? AND target.source_movement_id=? AND changes()=1`).bind(effect.quantity,effect.batchId,movementType,key,plan.sourceMovementId))
+    }
+    statements.push(db.prepare(`UPDATE stock_transaction_adjustment_targets SET complete=1
+      WHERE adjustment_id=(SELECT id FROM stock_transaction_adjustments WHERE idempotency_key=?) AND source_movement_id=? AND complete=0`).bind(key,plan.sourceMovementId))
+  }
+  statements.push(db.prepare('INSERT INTO audit_events(actor_id,actor_name,event_type,target_type,target_id,summary,created_at) VALUES(?,?,?,\'STOCK_TRANSACTION\',?,?,?)').bind(actor.id,actor.display_name,type==='CORRECTION'?'STOCK_TRANSACTION_CORRECTED':'STOCK_TRANSACTION_REVERSED',source.id,summary,stamp))
+  await db.batch(statements)
+}
+async function findAdjustmentByKey(db:D1Database,key:string) {
+  return db.prepare(`SELECT adjustment.id,adjustment.source_transaction_id,adjustment.adjustment_transaction_id,adjustment.adjustment_type,adjustment.reason,transaction_record.reference_number,adjustment.idempotency_key
+    FROM stock_transaction_adjustments adjustment JOIN stock_transactions transaction_record ON transaction_record.id=adjustment.adjustment_transaction_id
+    WHERE adjustment.idempotency_key=?`).bind(key).first<{id:number;source_transaction_id:number;adjustment_transaction_id:number;adjustment_type:'CORRECTION'|'REVERSAL';reason:string;reference_number:string|null;idempotency_key:string}>()
+}
 const SESSION_COOKIE = 'stockroom_session'
 const SESSION_SECONDS = 60 * 60 * 8
 // Workers Web Crypto rejects PBKDF2 iteration counts above its runtime limit.
@@ -59,6 +115,7 @@ app.post('/auth/setup', async c => {
     const token=crypto.randomUUID()+crypto.randomUUID(),hash=await sessionHash(token)
     await c.env.DB.prepare("INSERT INTO access_sessions(account_id,token_hash,expires_at) VALUES(?,?,datetime('now', '+8 hours'))").bind(account.id,hash).run()
     setCookie(c,SESSION_COOKIE,token,{httpOnly:true,secure:new URL(c.req.url).protocol==='https:',sameSite:'Strict',path:'/api',maxAge:SESSION_SECONDS})
+    return c.json({account:{id:account.id,displayName:account.display_name,email:account.email,role:account.role}})
   } catch(e) {
     if(e instanceof Error&&e.message.includes('UNIQUE'))return fail(c,409,'SETUP_COMPLETE','An Admin account already exists. Sign in instead.')
     const errorMessage=e instanceof Error?e.message:''
@@ -141,6 +198,168 @@ app.get('/audit-events',async c=>{
   const rows=await c.env.DB.prepare(`SELECT id,actor_name,event_type,target_type,target_id,summary,created_at FROM audit_events ${Number.isSafeInteger(before)&&before>0?'WHERE id<?':''} ORDER BY id DESC LIMIT ?`).bind(...(Number.isSafeInteger(before)&&before>0?[before,limit]:[limit])).all<{id:number;actor_name:string;event_type:string;target_type:string;target_id:number|null;summary:string;created_at:string}>()
   return c.json({events:rows.results.map(event=>({id:event.id,actorName:event.actor_name,eventType:event.event_type,targetType:event.target_type,targetId:event.target_id,summary:event.summary,createdAt:event.created_at})),nextBefore:rows.results.length===limit?rows.results.at(-1)?.id:null})
 })
+app.get('/transactions/:id/adjustment-history',async c=>{
+  const denied=requireAdmin(c);if(denied)return denied
+  const sourceId=Number(c.req.param('id'))
+  if(!positiveInt(sourceId))return fail(c,400,'INVALID_TRANSACTION_ID','Transaction ID is invalid.')
+  const source=await c.env.DB.prepare('SELECT id,transaction_type,reference_number,counterparty,recorded_by,remarks,created_at FROM stock_transactions WHERE id=? AND corrects_transaction_id IS NULL').bind(sourceId).first<{id:number;transaction_type:string;reference_number:string|null;counterparty:string;recorded_by:string;remarks:string|null;created_at:string}>()
+  if(!source)return fail(c,404,'TRANSACTION_NOT_FOUND','Original stock transaction was not found.')
+  const [movements,adjustments,targets,effects]=await Promise.all([
+    c.env.DB.prepare(`SELECT m.id,m.product_id,p.item_code,p.item_name,p.unit,b.stockroom_batch_id,m.movement_type,m.quantity,
+      COALESCE((SELECT target.effective_quantity_after FROM stock_transaction_adjustment_targets target WHERE target.source_movement_id=m.id ORDER BY target.id DESC LIMIT 1),m.quantity) effective_quantity
+      FROM stock_movements m JOIN products p ON p.id=m.product_id JOIN batches b ON b.id=m.batch_id WHERE m.transaction_id=? ORDER BY m.id`).bind(sourceId).all<{id:number;product_id:number;item_code:string;item_name:string;unit:string;stockroom_batch_id:string;movement_type:string;quantity:number;effective_quantity:number}>(),
+    c.env.DB.prepare(`SELECT adjustment.id,adjustment.adjustment_type,adjustment.reason,adjustment.admin_id,adjustment.admin_name,adjustment.created_at,
+      transaction_record.id adjustment_transaction_id,transaction_record.reference_number
+      FROM stock_transaction_adjustments adjustment JOIN stock_transactions transaction_record ON transaction_record.id=adjustment.adjustment_transaction_id
+      WHERE adjustment.source_transaction_id=? ORDER BY adjustment.id`).bind(sourceId).all<{id:number;adjustment_type:string;reason:string;admin_id:number;admin_name:string;created_at:string;adjustment_transaction_id:number;reference_number:string|null}>(),
+    c.env.DB.prepare(`SELECT target.id,target.adjustment_id,target.source_movement_id,target.effective_quantity_before,target.effective_quantity_after,target.complete,
+      source.product_id,p.item_name,p.item_code,p.unit,b.stockroom_batch_id
+      FROM stock_transaction_adjustment_targets target JOIN stock_movements source ON source.id=target.source_movement_id
+      JOIN products p ON p.id=source.product_id JOIN batches b ON b.id=source.batch_id
+      JOIN stock_transaction_adjustments adjustment ON adjustment.id=target.adjustment_id WHERE adjustment.source_transaction_id=? ORDER BY target.id`).bind(sourceId).all<{id:number;adjustment_id:number;source_movement_id:number;effective_quantity_before:number;effective_quantity_after:number;complete:number;product_id:number;item_name:string;item_code:string;unit:string;stockroom_batch_id:string}>(),
+    c.env.DB.prepare(`SELECT effect.target_id,effect.quantity,m.id movement_id,m.movement_type,b.stockroom_batch_id,b.expiry_date
+      FROM stock_transaction_adjustment_effects effect JOIN stock_movements m ON m.id=effect.adjustment_movement_id JOIN batches b ON b.id=m.batch_id
+      JOIN stock_transaction_adjustment_targets target ON target.id=effect.target_id JOIN stock_transaction_adjustments adjustment ON adjustment.id=target.adjustment_id
+      WHERE adjustment.source_transaction_id=? ORDER BY effect.id`).bind(sourceId).all<{target_id:number;quantity:number;movement_id:number;movement_type:string;stockroom_batch_id:string;expiry_date:string|null}>()
+  ])
+  const status=adjustments.results.some(adjustment=>adjustment.adjustment_type==='REVERSAL')?'REVERSED':adjustments.results.length?'CORRECTED':'RECORDED'
+  return c.json({transaction:{id:source.id,type:source.transaction_type,reference:source.reference_number??'',counterparty:source.counterparty,recordedBy:source.recorded_by,remarks:source.remarks??'',createdAt:source.created_at,status},
+    movements:movements.results.map(row=>({id:row.id,productId:row.product_id,itemCode:row.item_code,itemName:row.item_name,unit:row.unit,batchId:row.stockroom_batch_id,type:row.movement_type,originalQuantity:row.quantity,effectiveQuantity:row.effective_quantity})),
+    adjustments:adjustments.results.map(row=>({id:row.id,transactionId:row.adjustment_transaction_id,reference:row.reference_number??'',type:row.adjustment_type,reason:row.reason,adminId:row.admin_id,adminName:row.admin_name,createdAt:row.created_at,
+      targets:targets.results.filter(target=>target.adjustment_id===row.id).map(target=>({sourceMovementId:target.source_movement_id,itemName:target.item_name,itemCode:target.item_code,unit:target.unit,sourceBatchId:target.stockroom_batch_id,quantityBefore:target.effective_quantity_before,quantityAfter:target.effective_quantity_after,complete:target.complete===1,
+        effects:effects.results.filter(effect=>effect.target_id===target.id).map(effect=>({movementId:effect.movement_id,type:effect.movement_type,batchId:effect.stockroom_batch_id,expiryDate:effect.expiry_date,quantity:effect.quantity}))}))}))})
+})
+app.post('/transactions/:id/corrections',async c=>{
+  const denied=requireAdmin(c);if(denied)return denied
+  const sourceId=Number(c.req.param('id')),body=await getBody(c)
+  if(!positiveInt(sourceId))return fail(c,400,'INVALID_TRANSACTION_ID','Transaction ID is invalid.')
+  if(!body)return fail(c,400,'INVALID_JSON','Request body must be valid JSON.')
+  const movementId=body.movementId,correctedQuantity=body.correctedQuantity,reason=text(body.reason),clientKey=text(body.idempotencyKey)
+  if(!positiveInt(movementId)||!nonNegativeInt(correctedQuantity)||reason.length<5||reason.length>2000||!clientKey||clientKey.length>200)return fail(c,400,'VALIDATION_ERROR','Provide a movement, whole-number corrected quantity, a reason of 5-2000 characters, and a valid idempotency key.')
+  const key=adjustmentKey(c.get('account').id,clientKey)
+  const existing=await findAdjustmentByKey(c.env.DB,key)
+  if(existing){
+    const target=await c.env.DB.prepare('SELECT source_movement_id,effective_quantity_after FROM stock_transaction_adjustment_targets WHERE adjustment_id=?').bind(existing.id).first<{source_movement_id:number;effective_quantity_after:number}>()
+    if(existing.source_transaction_id===sourceId&&existing.adjustment_type==='CORRECTION'&&existing.reason===reason&&target?.source_movement_id===movementId&&target.effective_quantity_after===correctedQuantity)return c.json({adjustmentId:existing.id,transactionId:existing.adjustment_transaction_id,reference:existing.reference_number??'',status:'CORRECTED',correctedQuantity},200)
+    return fail(c,409,'IDEMPOTENCY_KEY_REUSED','This idempotency key was already used for a different adjustment.')
+  }
+  const source=await c.env.DB.prepare(`SELECT t.id,t.transaction_type,t.reference_number,t.counterparty,t.recorded_by,m.id movement_id,m.product_id,m.batch_id,m.quantity,m.movement_type,
+    b.stockroom_batch_id,b.expiry_date,b.quantity_on_hand,p.item_name,p.item_code,p.unit,p.active,
+    COALESCE((SELECT target.effective_quantity_after FROM stock_transaction_adjustment_targets target WHERE target.source_movement_id=m.id ORDER BY target.id DESC LIMIT 1),m.quantity) effective_quantity
+    FROM stock_transactions t JOIN stock_movements m ON m.transaction_id=t.id JOIN batches b ON b.id=m.batch_id JOIN products p ON p.id=m.product_id
+    WHERE t.id=? AND m.id=? AND t.transaction_type IN ('RECEIPT','ISSUE') AND t.corrects_transaction_id IS NULL AND m.movement_type IN ('RECEIVED','ISSUED')`).bind(sourceId,movementId).first<{id:number;transaction_type:'RECEIPT'|'ISSUE';reference_number:string|null;counterparty:string;recorded_by:string;movement_id:number;product_id:number;batch_id:number;quantity:number;movement_type:'RECEIVED'|'ISSUED';stockroom_batch_id:string;expiry_date:string|null;quantity_on_hand:number;item_name:string;item_code:string;unit:string;active:number;effective_quantity:number}>()
+  if(!source)return fail(c,404,'TRANSACTION_NOT_FOUND','An original receipt or issue movement was not found.')
+  if(source.active!==1)return fail(c,409,'ITEM_INACTIVE','Archived items cannot be corrected automatically.')
+  if(await c.env.DB.prepare("SELECT 1 FROM stock_transaction_adjustments WHERE source_transaction_id=? AND adjustment_type='REVERSAL'").bind(sourceId).first())return fail(c,409,'TRANSACTION_REVERSED','A reversed transaction cannot be corrected.')
+  if(correctedQuantity===source.effective_quantity)return fail(c,400,'NO_CORRECTION_NEEDED','Corrected quantity must differ from the current effective quantity.')
+  if(await hasLaterExternalMovement(c.env.DB,sourceId,source.movement_id,source.batch_id))return fail(c,409,'DEPENDENT_MOVEMENTS','A later stock movement uses this batch. Review the linked transactions before correcting it.')
+  const stamp=new Date().toISOString(),today=stockBusinessDate(),delta=source.movement_type==='RECEIVED'?correctedQuantity-source.effective_quantity:source.effective_quantity-correctedQuantity
+  const effects:AdjustmentEffect[]=[]
+  if(delta>0){
+    if(source.expiry_date&&source.expiry_date<today)return fail(c,409,'EXPIRED_BATCH','The affected batch is expired; the correction cannot restore it to usable stock.')
+    effects.push({batchId:source.batch_id,quantity:delta,direction:'IN'})
+  }else{
+    const quantity=-delta
+    if(source.movement_type==='RECEIVED'){
+      if(source.quantity_on_hand<quantity)return fail(c,409,'INSUFFICIENT_BATCH_STOCK','The original receipt batch no longer contains enough stock for this correction.')
+      effects.push({batchId:source.batch_id,quantity,direction:'OUT'})
+    }else{
+      const dated=await c.env.DB.prepare('SELECT id,quantity_on_hand FROM batches WHERE product_id=? AND expiry_date IS NOT NULL AND date(expiry_date)>=date(?) AND quantity_on_hand>0 ORDER BY date(expiry_date),id').bind(source.product_id,today).all<{id:number;quantity_on_hand:number}>()
+      const undated=await c.env.DB.prepare('SELECT id,quantity_on_hand FROM batches WHERE product_id=? AND expiry_date IS NULL AND quantity_on_hand>0 ORDER BY id').bind(source.product_id).all<{id:number;quantity_on_hand:number}>()
+      let remaining=quantity
+      for(const batch of [...dated.results,...undated.results]){if(!remaining)break;const take=Math.min(remaining,batch.quantity_on_hand);effects.push({batchId:batch.id,quantity:take,direction:'OUT'});remaining-=take}
+      if(remaining)return fail(c,409,'INSUFFICIENT_ELIGIBLE_STOCK',`Only ${quantity-remaining} eligible units are available for the corrected issue.`)
+    }
+  }
+  const reference=`ADJ-${today.replaceAll('-','')}-${crypto.randomUUID().slice(0,8).toUpperCase()}`
+  const statusBefore=await c.env.DB.prepare("SELECT 1 FROM stock_transaction_adjustments WHERE source_transaction_id=? AND adjustment_type='CORRECTION' LIMIT 1").bind(sourceId).first()?'CORRECTED':'RECORDED'
+  const summary=`${statusBefore} → CORRECTED ${source.transaction_type} ${source.reference_number??`#${source.id}`} line ${source.movement_id} (${source.item_name}, batch ${source.stockroom_batch_id}): ${source.effective_quantity} → ${correctedQuantity} ${source.unit}; stock adjustment ${delta>0?'+':''}${delta}; reason: ${reason}`
+  try{
+    await saveAdjustment(c.env.DB,{id:source.id,reference_number:source.reference_number,counterparty:source.counterparty},c.get('account'),'CORRECTION',reason,key,reference,stamp,[{sourceMovementId:source.movement_id,before:source.effective_quantity,after:correctedQuantity,effects}],summary)
+    return c.json({adjustmentId:await c.env.DB.prepare('SELECT id FROM stock_transaction_adjustments WHERE idempotency_key=?').bind(key).first<{id:number}>().then(row=>row?.id??null),transactionId:await c.env.DB.prepare('SELECT adjustment_transaction_id id FROM stock_transaction_adjustments WHERE idempotency_key=?').bind(key).first<{id:number}>().then(row=>row?.id??null),reference,status:'CORRECTED',correctedQuantity},201)
+  }catch(error){
+    const message=error instanceof Error?error.message:''
+    const retry=await findAdjustmentByKey(c.env.DB,key)
+    if(retry){const target=await c.env.DB.prepare('SELECT source_movement_id,effective_quantity_after FROM stock_transaction_adjustment_targets WHERE adjustment_id=?').bind(retry.id).first<{source_movement_id:number;effective_quantity_after:number}>();if(retry.source_transaction_id===sourceId&&retry.adjustment_type==='CORRECTION'&&retry.reason===reason&&target?.source_movement_id===movementId&&target.effective_quantity_after===correctedQuantity)return c.json({adjustmentId:retry.id,transactionId:retry.adjustment_transaction_id,reference:retry.reference_number??'',status:'CORRECTED',correctedQuantity},200)}
+    const conflict=/UNIQUE|stale or invalid|insufficient batch|effects are incomplete|no such row/i.test(message)
+    console.error(JSON.stringify({event:'stock_correction_failed',error:message}))
+    return fail(c,conflict?409:500,conflict?'CORRECTION_CONFLICT':'CORRECTION_FAILED',conflict?'Stock or transaction history changed while correcting this item. Refresh the ledger and review the adjustment history.':'Correction could not be completed; no partial inventory change was kept.')
+  }
+})
+app.post('/transactions/:id/reversal',async c=>{
+  const denied=requireAdmin(c);if(denied)return denied
+  const sourceId=Number(c.req.param('id')),body=await getBody(c)
+  if(!positiveInt(sourceId))return fail(c,400,'INVALID_TRANSACTION_ID','Transaction ID is invalid.')
+  if(!body)return fail(c,400,'INVALID_JSON','Request body must be valid JSON.')
+  const reason=text(body.reason),clientKey=text(body.idempotencyKey)
+  if(reason.length<5||reason.length>2000||!clientKey||clientKey.length>200)return fail(c,400,'VALIDATION_ERROR','Provide a reason of 5-2000 characters and a valid idempotency key.')
+  const key=adjustmentKey(c.get('account').id,clientKey),existing=await findAdjustmentByKey(c.env.DB,key)
+  if(existing){if(existing.source_transaction_id===sourceId&&existing.adjustment_type==='REVERSAL'&&existing.reason===reason)return c.json({adjustmentId:existing.id,transactionId:existing.adjustment_transaction_id,reference:existing.reference_number??'',status:'REVERSED'},200);return fail(c,409,'IDEMPOTENCY_KEY_REUSED','This idempotency key was already used for a different adjustment.')}
+  const source=await c.env.DB.prepare('SELECT id,transaction_type,reference_number,counterparty FROM stock_transactions WHERE id=? AND transaction_type IN (\'RECEIPT\',\'ISSUE\') AND corrects_transaction_id IS NULL').bind(sourceId).first<{id:number;transaction_type:'RECEIPT'|'ISSUE';reference_number:string|null;counterparty:string}>()
+  if(!source)return fail(c,404,'TRANSACTION_NOT_FOUND','Only an original receipt or issue can be reversed.')
+  if(await c.env.DB.prepare("SELECT 1 FROM stock_transaction_adjustments WHERE source_transaction_id=? AND adjustment_type='REVERSAL'").bind(sourceId).first())return fail(c,409,'ALREADY_REVERSED','This transaction has already been reversed.')
+  const rows=await c.env.DB.prepare(`SELECT m.id,m.product_id,m.batch_id,m.movement_type,m.quantity,b.stockroom_batch_id,b.expiry_date,b.quantity_on_hand,p.item_name,p.active,
+    COALESCE((SELECT target.effective_quantity_after FROM stock_transaction_adjustment_targets target WHERE target.source_movement_id=m.id ORDER BY target.id DESC LIMIT 1),m.quantity) effective_quantity
+    FROM stock_movements m JOIN batches b ON b.id=m.batch_id JOIN products p ON p.id=m.product_id WHERE m.transaction_id=? AND m.movement_type IN ('RECEIVED','ISSUED') ORDER BY m.id`).bind(sourceId).all<{id:number;product_id:number;batch_id:number;movement_type:'RECEIVED'|'ISSUED';quantity:number;stockroom_batch_id:string;expiry_date:string|null;quantity_on_hand:number;item_name:string;active:number;effective_quantity:number}>()
+  if(!rows.results.length)return fail(c,409,'NO_REVERSIBLE_MOVEMENTS','The transaction has no receipt or issue movements to reverse.')
+  const stamp=new Date().toISOString(),today=stockBusinessDate(),plans:AdjustmentPlan[]=[]
+  for(const row of rows.results){
+    if(row.active!==1)return fail(c,409,'ITEM_INACTIVE',`Archived item ${row.item_name} cannot be reversed automatically.`)
+    if(await hasLaterExternalMovement(c.env.DB,sourceId,row.id,row.batch_id))return fail(c,409,'DEPENDENT_MOVEMENTS',`A later stock movement uses batch ${row.stockroom_batch_id}. Review the linked transactions before reversing this transaction.`)
+    const effects:AdjustmentEffect[]=[]
+    if(source.transaction_type==='RECEIPT'){
+      if(row.effective_quantity>row.quantity_on_hand)return fail(c,409,'INSUFFICIENT_BATCH_STOCK',`Batch ${row.stockroom_batch_id} no longer contains the effective receipt quantity.`)
+      if(row.effective_quantity)effects.push({batchId:row.batch_id,quantity:row.effective_quantity,direction:'OUT'})
+    }else{
+      const allocationRows=await c.env.DB.prepare(`SELECT movement.batch_id,movement.movement_type,movement.quantity,b.stockroom_batch_id,b.expiry_date,b.quantity_on_hand
+        FROM stock_transaction_adjustment_targets target JOIN stock_transaction_adjustments adjustment ON adjustment.id=target.adjustment_id
+        JOIN stock_transaction_adjustment_effects effect ON effect.target_id=target.id JOIN stock_movements movement ON movement.id=effect.adjustment_movement_id
+        JOIN batches b ON b.id=movement.batch_id WHERE adjustment.source_transaction_id=? AND target.source_movement_id=? ORDER BY effect.id`).bind(sourceId,row.id).all<{batch_id:number;movement_type:string;quantity:number;stockroom_batch_id:string;expiry_date:string|null;quantity_on_hand:number}>()
+      const debit=new Map<number,{batchId:number;batch:string;expiry:string|null;onHand:number;quantity:number}>()
+      debit.set(row.batch_id,{batchId:row.batch_id,batch:row.stockroom_batch_id,expiry:row.expiry_date,onHand:row.quantity_on_hand,quantity:row.quantity})
+      for(const allocation of allocationRows.results){const current=debit.get(allocation.batch_id)??{batchId:allocation.batch_id,batch:allocation.stockroom_batch_id,expiry:allocation.expiry_date,onHand:allocation.quantity_on_hand,quantity:0};current.quantity+=allocation.movement_type==='REVERSAL_OUT'?allocation.quantity:-allocation.quantity;debit.set(allocation.batch_id,current)}
+      const outstanding=[...debit.values()].filter(allocation=>allocation.quantity!==0)
+      if(outstanding.some(allocation=>allocation.quantity<0)||outstanding.reduce((sum,allocation)=>sum+allocation.quantity,0)!==row.effective_quantity)return fail(c,409,'ADJUSTMENT_HISTORY_MISMATCH',`The issue allocation history for batch ${row.stockroom_batch_id} cannot be safely reconciled.`)
+      for(const allocation of outstanding){
+        if(allocation.expiry&&allocation.expiry<today)return fail(c,409,'EXPIRED_BATCH',`Batch ${allocation.batch} is expired; the reversal will not restore expired stock.`)
+        if(await hasLaterExternalMovement(c.env.DB,sourceId,row.id,allocation.batchId))return fail(c,409,'DEPENDENT_MOVEMENTS',`A later transaction uses batch ${allocation.batch}. Review the linked transactions before reversing.`)
+        effects.push({batchId:allocation.batchId,quantity:allocation.quantity,direction:'IN'})
+      }
+    }
+    plans.push({sourceMovementId:row.id,before:row.effective_quantity,after:0,effects})
+  }
+  const priorCorrection=await c.env.DB.prepare("SELECT 1 FROM stock_transaction_adjustments WHERE source_transaction_id=? AND adjustment_type='CORRECTION' LIMIT 1").bind(sourceId).first()
+  const beforeStatus=priorCorrection?'CORRECTED':'RECORDED',reference=`REV-${today.replaceAll('-','')}-${crypto.randomUUID().slice(0,8).toUpperCase()}`
+  const summary=`${beforeStatus} → REVERSED ${source.transaction_type} ${source.reference_number??`#${source.id}`}; ${plans.length} movement line(s); net effective quantities were cancelled; reason: ${reason}`
+  try{
+    await saveAdjustment(c.env.DB,source,c.get('account'),'REVERSAL',reason,key,reference,stamp,plans,summary)
+    const saved=await findAdjustmentByKey(c.env.DB,key)
+    return c.json({adjustmentId:saved?.id??null,transactionId:saved?.adjustment_transaction_id??null,reference,status:'REVERSED'},201)
+  }catch(error){
+    const message=error instanceof Error?error.message:'',retry=await findAdjustmentByKey(c.env.DB,key)
+    if(retry&&retry.source_transaction_id===sourceId&&retry.adjustment_type==='REVERSAL'&&retry.reason===reason)return c.json({adjustmentId:retry.id,transactionId:retry.adjustment_transaction_id,reference:retry.reference_number??'',status:'REVERSED'},200)
+    const conflict=/UNIQUE|stale or invalid|insufficient batch|effects are incomplete|no such row/i.test(message)
+    console.error(JSON.stringify({event:'stock_reversal_failed',error:message}))
+    return fail(c,conflict?409:500,conflict?'REVERSAL_CONFLICT':'REVERSAL_FAILED',conflict?'Stock or transaction history changed while reversing. Refresh the ledger and review the adjustment history.':'Reversal could not be completed; no partial inventory change was kept.')
+  }
+})
+app.get('/reports/stock-issued',async c=>{
+  const month=text(c.req.query('month')),location=c.req.query('location')
+  if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)||location===undefined||location.length>160)return fail(c,400,'VALIDATION_ERROR','Provide a valid YYYY-MM month and a location value of at most 160 characters.')
+  const rows=await c.env.DB.prepare(`SELECT p.id,p.item_code,p.item_name,p.unit,p.brand,p.store_location,
+    SUM(CASE WHEN source.transaction_type='ISSUE' AND m.movement_type='ISSUED' THEN m.quantity
+      WHEN source.transaction_type='ISSUE' AND m.movement_type='REVERSAL_OUT' THEN m.quantity
+      WHEN source.transaction_type='ISSUE' AND m.movement_type='REVERSAL_IN' THEN -m.quantity ELSE 0 END) quantity_issued,
+    SUM(CASE WHEN source.transaction_type='ISSUE' AND adjustment.adjustment_type='CORRECTION' THEN m.quantity ELSE 0 END) correction_quantity,
+    SUM(CASE WHEN source.transaction_type='ISSUE' AND adjustment.adjustment_type='REVERSAL' THEN m.quantity ELSE 0 END) reversal_quantity
+    FROM stock_movements m JOIN products p ON p.id=m.product_id JOIN stock_transactions t ON t.id=m.transaction_id
+    LEFT JOIN stock_transactions source ON source.id=COALESCE(t.corrects_transaction_id,t.id)
+    LEFT JOIN stock_transaction_adjustments adjustment ON adjustment.adjustment_transaction_id=t.id
+    WHERE substr(m.movement_date,1,7)=? AND COALESCE(p.store_location,'')=? AND p.active=1
+    GROUP BY p.id,p.item_code,p.item_name,p.unit,p.brand,p.store_location
+    HAVING quantity_issued>0 OR correction_quantity>0 OR reversal_quantity>0 ORDER BY p.item_name`).bind(month,location).all<{id:number;item_code:string;item_name:string;unit:string;brand:string|null;store_location:string|null;quantity_issued:number;correction_quantity:number;reversal_quantity:number}>()
+  return c.json({month,location,items:rows.results.map(row=>({id:row.id,itemCode:row.item_code,itemName:row.item_name,unit:row.unit,brand:row.brand??'',location:row.store_location??'',quantityIssued:row.quantity_issued,correctionQuantity:row.correction_quantity,reversalQuantity:row.reversal_quantity}))})
+})
 app.use('*',async(c,next)=>{
   if(c.req.method==='POST'){
     const origin=c.req.header('Origin')
@@ -180,13 +399,21 @@ app.post('/disposals',async c=>{
   }catch(error){const message=error instanceof Error?error.message:'';if(message.includes('UNIQUE'))return fail(c,409,'DUPLICATE_DISPOSAL','This disposal has already been recorded.');console.error(JSON.stringify({event:'disposal_failed',error:message}));return fail(c,message.includes('Batch stock changed')?409:500,message.includes('Batch stock changed')?'BATCH_STOCK_CHANGED':'DISPOSAL_FAILED',message.includes('Batch stock changed')?'Batch stock changed; refresh inventory before retrying.':'Could not record disposal; no partial inventory change was kept.')}
 })
 app.get('/inventory',async c=>{
+  const actor=c.get('account')
   try{
     const [products,batches,movements,suppliers]=await Promise.all([
       c.env.DB.prepare('SELECT p.id,p.item_code,p.item_name,p.unit,p.brand,p.minimum_stock,p.store_location,p.opening_balance,COALESCE(SUM(b.quantity_on_hand),0) quantity FROM products p LEFT JOIN batches b ON b.product_id=p.id WHERE p.active=1 GROUP BY p.id ORDER BY p.item_name').all<ProductRow>(),
       c.env.DB.prepare('SELECT id,product_id,stockroom_batch_id,supplier_batch_number,expiry_date,quantity_on_hand FROM batches ORDER BY product_id,expiry_date,id').all<BatchRow>(),
-      c.env.DB.prepare('SELECT m.id,m.movement_date,m.product_id,b.stockroom_batch_id,m.movement_type,m.quantity,t.counterparty,t.reference_number,t.recorded_by,t.remarks,m.item_balance FROM stock_movements m JOIN batches b ON b.id=m.batch_id JOIN stock_transactions t ON t.id=m.transaction_id ORDER BY m.id DESC LIMIT 500').all<MovementRow>(),
+      c.env.DB.prepare(`SELECT m.id,m.movement_date,m.product_id,b.stockroom_batch_id,m.movement_type,m.quantity,t.counterparty,t.reference_number,t.recorded_by,t.remarks,m.item_balance,
+        t.id transaction_id,t.transaction_type,t.corrects_transaction_id,
+        CASE WHEN t.transaction_type='REVERSAL' THEN 'ADJUSTMENT'
+          WHEN EXISTS(SELECT 1 FROM stock_transaction_adjustments adjustment WHERE adjustment.source_transaction_id=t.id AND adjustment.adjustment_type='REVERSAL') THEN 'REVERSED'
+          WHEN EXISTS(SELECT 1 FROM stock_transaction_adjustments adjustment WHERE adjustment.source_transaction_id=t.id AND adjustment.adjustment_type='CORRECTION') THEN 'CORRECTED' ELSE 'RECORDED' END transaction_status,
+        COALESCE((SELECT target.effective_quantity_after FROM stock_transaction_adjustment_targets target WHERE target.source_movement_id=m.id ORDER BY target.id DESC LIMIT 1),m.quantity) effective_quantity,
+        CASE WHEN m.id=(SELECT MIN(primary_movement.id) FROM stock_movements primary_movement WHERE primary_movement.transaction_id=t.id) THEN 1 ELSE 0 END is_primary_transaction_movement
+        FROM stock_movements m JOIN batches b ON b.id=m.batch_id JOIN stock_transactions t ON t.id=m.transaction_id ORDER BY m.id DESC LIMIT 500`).all<MovementRow>(),
       c.env.DB.prepare('SELECT id,name,contact_person,contact_number,active FROM suppliers ORDER BY name').all<{id:number;name:string;contact_person:string|null;contact_number:string|null;active:number}>()])
-  return c.json({products:products.results.map(p=>({id:p.id,code:p.item_code,name:p.item_name,unit:p.unit,brand:p.brand??'—',minimum:p.minimum_stock,storeLocation:p.store_location??'',openingBalance:p.opening_balance,quantity:p.quantity})),batches:batches.results.map(b=>({id:b.id,productId:b.product_id,batchId:b.stockroom_batch_id,supplierBatch:b.supplier_batch_number??'—',expiry:b.expiry_date??'',quantity:b.quantity_on_hand})),movements:movements.results.map(m=>({id:m.id,date:m.movement_date,productId:m.product_id,batchId:m.stockroom_batch_id,type:m.movement_type==='OPENING'?'OPENING':m.movement_type==='RECEIVED'?'RECEIVED':m.movement_type==='DISPOSAL'?'DISPOSAL':'ISSUED',quantity:m.quantity,party:m.counterparty,reference:m.reference_number??'',recordedBy:m.recorded_by,remarks:m.remarks??'',balance:m.item_balance})),suppliers:suppliers.results.map(s=>({id:s.id,name:s.name,contactPerson:s.contact_person??'—',contactNumber:s.contact_number??'—',active:s.active===1}))})
+  return c.json({products:products.results.map(p=>({id:p.id,code:p.item_code,name:p.item_name,unit:p.unit,brand:p.brand??'—',minimum:p.minimum_stock,storeLocation:p.store_location??'',openingBalance:p.opening_balance,quantity:p.quantity})),batches:batches.results.map(b=>({id:b.id,productId:b.product_id,batchId:b.stockroom_batch_id,supplierBatch:b.supplier_batch_number??'—',expiry:b.expiry_date??'',quantity:b.quantity_on_hand})),movements:movements.results.map(m=>({id:m.id,date:m.movement_date,productId:m.product_id,batchId:m.stockroom_batch_id,type:m.movement_type==='OPENING'?'OPENING':m.movement_type==='RECEIVED'?'RECEIVED':m.movement_type==='DISPOSAL'?'DISPOSAL':m.movement_type==='REVERSAL_IN'?'REVERSAL_IN':m.movement_type==='REVERSAL_OUT'?'REVERSAL_OUT':'ISSUED',quantity:m.quantity,party:m.counterparty,reference:m.reference_number??'',recordedBy:m.recorded_by,remarks:actor.role==='ADMIN'||m.transaction_type!=='REVERSAL'?m.remarks??'':'',balance:m.item_balance,transactionId:m.transaction_id,transactionType:m.transaction_type,linkedSourceTransactionId:m.corrects_transaction_id,status:m.transaction_status,effectiveQuantity:m.effective_quantity,isPrimaryTransactionMovement:m.is_primary_transaction_movement===1})),suppliers:suppliers.results.map(s=>({id:s.id,name:s.name,contactPerson:s.contact_person??'—',contactNumber:s.contact_number??'—',active:s.active===1}))})
   }catch(e){console.error(JSON.stringify({event:'inventory_read_failed',error:e instanceof Error?e.message:'unknown'}));return fail(c,500,'INVENTORY_READ_FAILED','Could not load local inventory. Confirm the local database is initialized.')}
 })
 app.patch('/items/:id/archive',async c=>{

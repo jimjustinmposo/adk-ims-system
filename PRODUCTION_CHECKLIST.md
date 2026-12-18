@@ -8,8 +8,8 @@ This is the concise status for the five requested release gates. `[x]` means ver
 
 1. **Verify production database and prepare/rehearse seed-free migration**
    - [x] Verify configured/live production D1 identity and inspect schema objects/migration-ledger presence read-only (December 11, 2026): `adk-ims-production`, UUID `e2210906-2501-4082-80e5-714b2ba43834`; zero application tables/schema objects and no `d1_migrations` table. No application rows were read; no production state changed.
-   - [x] Owner decisions 1–9 recorded December 11, 2026; seed-free candidate `migrations/production/0001_production_baseline.sql` authored. It remains a candidate, not production-approved SQL.
-   - [x] Candidate-specific SQL export/import rehearsed between isolated non-production D1s December 11, 2026. Imported schema/ledger and foreign-key integrity verified. This is a schema-only rehearsal, not populated-data recovery or native Time Travel proof.
+   - [x] Owner decisions 1–9 recorded December 11, 2026; seed-free candidate `migrations/production/0001_production_baseline.sql` authored. The correction/reversal candidate `0002_stock_transaction_adjustments.sql` was added December 18, 2026. Both remain candidates, not production-approved SQL.
+   - [x] Candidate `0001` SQL export/import rehearsed between isolated non-production D1s December 11, 2026. Candidate `0002` was later applied on disposable local D1 only; the combined candidate has not had an export/import rehearsal. This is not populated-data recovery or native Time Travel proof.
    - [ ] Review/approve exact candidate contract and migration manifest; verify whether application implementation meets it.
    - [x] Earlier local-migration rehearsal remains separate evidence only; candidate-specific rehearsal details are in `PRODUCTION_MIGRATION_PLAN.md`.
    - [x] Production migration source is isolated at `migrations/production`; local seed `0002_local_seed.sql` is excluded. This confirms exclusion only—not a ready or rehearsed migration.
@@ -67,7 +67,7 @@ This is the concise status for the five requested release gates. `[x]` means ver
 ## Database and recovery
 - [x] With authorized read-only access, verified exact live D1 identity, schema-object absence, and migration-ledger absence on December 11, 2026. No application rows were read.
    - [x] Resolve owner decisions listed in `PRODUCTION_MIGRATION_PLAN.md` and prepare candidate contract.
-   - [ ] Reconcile Worker requirements against candidate schema; close self-approval exception, strict expiry-after-today, correction workflow, and owner-only one-time bootstrap gaps before release.
+   - [ ] Reconcile Worker requirements against candidate schema; close self-approval and owner-only one-time bootstrap gaps, and verify the implemented correction/reversal workflow against the final candidate schema before release.
 - [ ] Forward migration reviewed against a copy/isolated target; data-preservation checks defined.
 - [ ] Backup/recovery method, retention, RPO/RTO, and access controls agreed.
 - [ ] Restore rehearsal and post-restore integrity checks documented for the recovery method explicitly selected by the owner.

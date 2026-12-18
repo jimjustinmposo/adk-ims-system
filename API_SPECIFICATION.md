@@ -41,6 +41,15 @@ Account bootstrap, credential setup/reset contract, session implementation/stora
 
 Admin monitors completed receipt/issue movements through the inventory ledger and reports; neither operation waits for approval. Insufficient or changed stock and duplicate submissions return a recoverable `409` without partial stock changes.
 
+## Admin stock correction and reversal (implemented locally)
+| Method | Path | Purpose | Access |
+|---|---|---|---|
+| POST | `/api/transactions/{id}/corrections` | Compensate one original receipt/issue movement to a supplied effective quantity; body includes `movementId`, whole-number `correctedQuantity` (zero allowed), mandatory `reason`, and `idempotencyKey` | Admin only; atomic and idempotent |
+| POST | `/api/transactions/{id}/reversal` | Cancel the full effective inventory effect of an original receipt/issue transaction; body includes mandatory `reason` and `idempotencyKey` | Admin only; one reversal per source transaction |
+| GET | `/api/transactions/{id}/adjustment-history` | Return immutable linked corrections, reversal, source lines, batches, effects, reasons, actor, and timestamps | Admin only |
+
+The original transaction and movements remain immutable. Corrections use the latest effective quantity. The Worker rejects stale/concurrent changes, dependent batch movements, expired stock restoration, and insufficient or ineligible stock. The local schema extension is `migrations/0011_stock_transaction_adjustments.sql`; `migrations/production/0002_stock_transaction_adjustments.sql` is a review candidate only and has not been applied.
+
 ## Approval-gated submissions (implemented resource contract)
 | Method | Path | Purpose | Access |
 |---|---|---|---|
@@ -53,6 +62,8 @@ The Worker additionally exposes `GET /api/requests` (Admin sees the review queue
 ## Phase 3 verification and known limitations
 - Local HTTP checks against a disposable D1 confirmed anonymous audit access returns `401`; Member access to audit, Member-account listing, and disposal listing returns `403`; Admin request submission returns `403`; invalid submission data returns `400`; repeat decisions return `409`.
 - Isolated local API/D1 checks now confirm legacy receipt/issue approval submissions, revisions, and decisions are rejected; Member and Admin direct receipts/issues post with audit events; duplicate keys do not post twice; FEFO chooses the earliest eligible batch; insufficient-stock and multi-line issue failures leave balances unchanged; an injected D1 batch failure rolls back its transaction and movement rows; and item/supplier approvals still work.
+- New disposable local D1 checks confirm receipt and issue corrections, repeated corrections from the latest effective quantity, correction-then-reversal, duplicate-reversal blocking, dependency rejection, Member `403` enforcement, Admin audit history, report net issue quantities, FEFO and insufficient-stock behavior, serialized concurrent correction history, and full rollback after an injected adjustment-effect failure. The production-shaped `0002` candidate also applied successfully to a disposable local rehearsal database only.
+- The correction/reversal UI, processing-overlay behavior, and PDF save/print output still require browser verification; production deployment remains unverified.
 - Declined requests are read-only; no revision editor is available.
 - Local test environment only; no remote schema, production security posture, or deployment is verified.
 - Previous verification covered the historical resubmission flow before that feature was removed. The new declined-request note display and read-only behavior have not yet been browser- or API-tested.
@@ -74,8 +85,8 @@ Declined requests are read-only and cannot be revised or resubmitted. Member req
 Review body includes optional decision note (whether required is unresolved) and expected request revision/version to detect stale review. Duplicate decisions return `409`. Approval effects for approval-gated request types and their status/audit events must be atomic. Normal receipts/issues use direct stock-posting endpoints and do not wait for approval.
 
 ## Direct Admin master data and movement correction
-- Admin direct create/update routes may be provided for approved items/suppliers only after owner confirms whether Admin actions require approval too.
-- Approved movements are never edited/deleted through API. Corrections use a separately authorized, reasoned reversal endpoint with audited linkage, defined during detailed Phase 3 design.
+- Admin correction/reversal controls are available from the existing movement ledger. Backend routes enforce Admin role, immutable history, idempotency, and linked audit data.
+- Approved movements are never edited or deleted. Corrections and reversals post compensating movement records linked to the source transaction.
 
 ## Error and authorization behavior
 - `401 AUTHENTICATION_REQUIRED`, `403 FORBIDDEN`, `400 VALIDATION_ERROR`, `404 NOT_FOUND`, `409 DUPLICATE_REQUEST`/`INVALID_REQUEST_STATE`/`INSUFFICIENT_STOCK`, `500 INTERNAL_ERROR`.
@@ -84,6 +95,6 @@ Review body includes optional decision note (whether required is unresolved) and
 
 ### Stock Issued location report (implemented)
 - `GET /api/reports/stock-issued?month=YYYY-MM&location=<value>` is session-authenticated by the common Worker middleware. `month` must be a valid `YYYY-MM`; `location` is required and may be empty for unassigned items (maximum 160 characters).
-- Returns `{month, location, items:[{id,itemCode,itemName,unit,brand,location,quantityIssued}]}`. It groups on the server from all matching ledger movements, not the inventory feed's recent-500 subset. Net issued quantity is `ISSUED + REVERSAL_IN - REVERSAL_OUT`; rows with non-positive totals are omitted. Only active items are returned.
+- Returns `{month, location, items:[{id,itemCode,itemName,unit,brand,location,quantityIssued,correctionQuantity,reversalQuantity}]}`. It groups on the server from matching ledger movements, not the inventory feed's recent-500 subset. Net issued quantity is `ISSUED + REVERSAL_OUT - REVERSAL_IN`; correction and reversal movement quantities are also reported separately. Rows are included when net issued quantity is positive or the month contains a correction/reversal movement, so a later-month adjustment remains visible even when it reduces that month's net. Only active items are returned.
 - The month boundary is `[month-01, first day of next month)` using the ledger's `movement_date`; caller's location is an exact match, with `NULL`/blank combined as unassigned. The endpoint does not accept caller-supplied actor or role.
 - The UI's Physical Count report uses the current authenticated inventory response, selecting all active items assigned to the chosen location including zero-balance items, and leaves physical-count/check fields blank for printing. PDF is delivered via browser print dialog (“Save as PDF”).

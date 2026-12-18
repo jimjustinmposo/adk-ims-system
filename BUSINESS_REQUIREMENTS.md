@@ -24,6 +24,8 @@ The stockroom needs reliable records of stock received and issued, current quant
 - Members can view approved inventory and reports but cannot directly edit/delete approved records, approve requests, or manage accounts.
 - Admin manages accounts and approves/declines approval-gated requests. Admin monitors the movement ledger; Members and Admins can post normal receipts/issues directly.
 - Posted movements are immutable in the normal workflow; corrections use a reasoned reversal/compensating transaction.
+- Only Admins may correct or reverse completed receipt/issue transactions. Every correction or reversal requires a reason and remains linked to the immutable source transaction, affected batches, and Admin audit history.
+- Corrections apply against the latest effective quantity. Reversals cancel the net corrected effect once and are blocked when later batch activity, expiry, or stock availability prevents a safe compensating movement.
 - One company and one stock location for the MVP; report date display is DD-MM-YYYY in Asia/Dubai.
 - Workers + D1 are the chosen platform direction; local development and remote/production databases must remain isolated.
 
