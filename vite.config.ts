@@ -16,7 +16,7 @@ export default defineConfig({
     __APP_ENVIRONMENT__: JSON.stringify(displayEnvironment),
   },
   plugins: [react(), VitePWA({
-    registerType: 'autoUpdate',
+    registerType: 'prompt',
     includeAssets: ['favicon.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png'],
     manifest: {
       id: '/',

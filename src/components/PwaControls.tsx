@@ -14,7 +14,14 @@ export function PwaControls() {
     Boolean((navigator as Navigator & { standalone?: boolean }).standalone),
   )
   const [showHelp, setShowHelp] = useState(false)
-  useRegisterSW({
+  const [needRefresh, setNeedRefresh] = useState(false)
+  const [updateInProgress, setUpdateInProgress] = useState(false)
+  const [updateDeferred, setUpdateDeferred] = useState(false)
+  const { updateServiceWorker } = useRegisterSW({
+    onNeedRefresh() {
+      setNeedRefresh(true)
+      setUpdateDeferred(false)
+    },
     onRegisteredSW(_swUrl, registration) {
       if (registration) setReady(true)
     },
@@ -52,7 +59,23 @@ export function PwaControls() {
     if (choice.outcome === 'accepted') setInstalled(true)
   }
 
+  async function applyUpdate() {
+    setUpdateInProgress(true)
+    try {
+      await updateServiceWorker()
+    } catch {
+      setUpdateInProgress(false)
+    }
+  }
+
   return <>
+    {needRefresh && !updateDeferred && <aside className="pwa-update" role="status">
+      <span>A new version is ready. Save any work in progress before updating.</span>
+      <button type="button" className="button primary" disabled={updateInProgress} onClick={() => void applyUpdate()}>
+        {updateInProgress ? 'Updating...' : 'Update now'}
+      </button>
+      <button type="button" aria-label="Update later" onClick={() => setUpdateDeferred(true)}>Later</button>
+    </aside>}
     {ready && !installed && <button type="button" className="button secondary pwa-install-button" onClick={() => void install()}>
       Install App
     </button>}
