@@ -351,8 +351,9 @@ function App() {
     }
   }
 
-  async function loadInventory() {
-    setLoading(true)
+  async function loadInventory(options: { background?: boolean } = {}) {
+    const background = options.background === true
+    if (!background) setLoading(true)
     try {
       const response = await apiFetch('/api/inventory')
       if (!response.ok) throw new Error('Inventory service returned an error.')
@@ -360,10 +361,12 @@ function App() {
       setReady(true)
       return true
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : 'Could not load local inventory.')
-      setReady(false)
+      if (!background) {
+        setMessage(error instanceof Error ? error.message : 'Could not load local inventory.')
+        setReady(false)
+      }
       return false
-    } finally { setLoading(false) }
+    } finally { if (!background) setLoading(false) }
   }
   async function checkItemCode(code: string): Promise<boolean | null> {
     const normalized = code.trim()
@@ -668,7 +671,7 @@ function App() {
   useEffect(() => {
     if(!account)return
     let active=true
-    const refresh=()=>{if(active&&document.visibilityState==='visible'){void loadRequests().catch(error=>setMessage(error instanceof Error?error.message:'Could not load requests.'));if(account.role==='MEMBER')void loadInventory()}}
+    const refresh=()=>{if(active&&document.visibilityState==='visible'){void loadRequests().catch(error=>setMessage(error instanceof Error?error.message:'Could not load requests.'));if(account.role==='MEMBER')void loadInventory({background:true})}}
     void loadRequests({notify:false}).catch(error=>setMessage(error instanceof Error?error.message:'Could not load requests.'))
     const timer=window.setInterval(refresh,account.role==='MEMBER'?60*1000:5*60*1000)
     document.addEventListener('visibilitychange',refresh)
