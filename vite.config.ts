@@ -7,10 +7,14 @@ import { VitePWA } from 'vite-plugin-pwa'
 
 const { version } = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as { version: string }
 const displayVersion = `v.${version.split('.').at(-1)?.padStart(2, '0') ?? '00'}`
+const displayEnvironment = process.env.CLOUDFLARE_ENV === 'production' ? 'production' : 'local'
 
 // https://vite.dev/config/
 export default defineConfig({
-  define: { __APP_VERSION__: JSON.stringify(displayVersion) },
+  define: {
+    __APP_VERSION__: JSON.stringify(displayVersion),
+    __APP_ENVIRONMENT__: JSON.stringify(displayEnvironment),
+  },
   plugins: [react(), VitePWA({
     registerType: 'autoUpdate',
     includeAssets: ['favicon.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png'],
