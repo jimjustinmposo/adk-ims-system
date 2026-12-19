@@ -1,4 +1,5 @@
 :root{font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;color:#0f172a;background:#f8fafc;font-synthesis:none;text-rendering:optimizeLegibility;-webkit-font-smoothing:antialiased;--blue:#2563eb;--green:#16a34a;--amber:#f59e0b;--red:#dc2626;--bg:#f8fafc;--card:#fff;--ink:#0f172a;--muted:#64748b;--line:#e8edf4}
+[data-theme="dark"]{color-scheme:dark;color:#fff;background:#0B1930;--blue:#245A98;--bg:#0B1930;--card:#172F4D;--ink:#fff;--muted:#CBD5E1;--line:#294767}
 *{box-sizing:border-box}html{min-width:320px;min-height:100%;background:var(--bg)}body{margin:0;min-width:320px;min-height:100vh;min-height:100dvh;padding-left:env(safe-area-inset-left);padding-right:env(safe-area-inset-right)}button,input,select{font:inherit}button{cursor:pointer}button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #93c5fd;outline-offset:2px}::selection{background:#dbeafe;color:#1e3a8a}
 
 /* Hide native number-field steppers consistently while retaining number input behavior. */

@@ -194,3 +194,88 @@
 .product-delete-button{border-color:#dc2626;background:#dc2626;color:#fff}
 .product-delete-button:hover:not(:disabled){border-color:#b91c1c;background:#b91c1c;color:#fff}
 .product-delete-button:disabled{opacity:.65;cursor:wait}
+
+/* ADK navy theme. Kept behind the opt-in data attribute so Light Mode stays unchanged. */
+[data-theme="dark"] body{background:#0B1930;color:#fff}
+[data-theme="dark"] .app-shell,[data-theme="dark"] .auth-shell{background:#0B1930;color:#fff}
+[data-theme="dark"] .sidebar{background:#102D50;border-color:#294767}
+[data-theme="dark"] .topbar{background:rgba(18,59,104,.96);border-color:#294767}
+[data-theme="dark"] .crumb,[data-theme="dark"] .today-label,[data-theme="dark"] .icon-button{color:#CBD5E1}
+[data-theme="dark"] .crumb b{color:#fff}
+[data-theme="dark"] .crumb span{color:#94a3b8}
+[data-theme="dark"] .icon-button:hover{background:#203F60;color:#fff}
+[data-theme="dark"] .nav-item{color:#CBD5E1}
+[data-theme="dark"] .nav-item:hover{background:#163A63;color:#fff}
+[data-theme="dark"] .nav-item.active{background:#245A98;color:#fff}
+[data-theme="dark"] .brand small,[data-theme="dark"] .workspace-label{color:#a9bad0}
+[data-theme="dark"] .environment{border-color:#294767;background:#172F4D}
+[data-theme="dark"] .environment b,[data-theme="dark"] .profile b{color:#fff}
+[data-theme="dark"] .environment small,[data-theme="dark"] .profile small{color:#CBD5E1}
+[data-theme="dark"] .profile{border-color:#294767}
+[data-theme="dark"] .avatar{background:#245A98;color:#fff}
+
+[data-theme="dark"] :is(.panel,.metric-card,.expiry-summary-card,.auth-card,.receipt-review-dialog,.alert-modal-dialog,.scanner-dialog,.item-dialog,.location-inventory-dialog,.transaction-processing-dialog,.report-dialog,.disposal-dialog,.archived-record,.member-pin-result,.revision-item-row,.receipt-line,.receipt-lines,.bulk-entry-panel,.bulk-preview-scroll,.transaction-history-lines article,.transaction-history-entry,.availability,.issue-available-now,.receipt-preview,.location-overview-row,.searchable-select-menu,.searchable-select-option,.pwa-help,.pwa-update){background:#172F4D;color:#fff;border-color:#294767}
+[data-theme="dark"] .page-heading h1,[data-theme="dark"] :is(.panel h2,.panel h3,.panel h4,.metric-card strong,.metric-card h2,.metric-card h3,.archived-record-title h3,.member-pin-result-details b,.transaction-history-lines h3,.brand strong,.auth-card h1,.receipt-review-dialog h2,.receipt-review-dialog h3,.receipt-review-details b,.transaction-history-entry b,.item-cell b,.table-wrap td b){color:#fff}
+[data-theme="dark"] :is(.page-heading p,.panel p,.panel small,.panel label,.panel dt,.panel dd,.panel td,.panel th,.metric-card small,.archived-record-title small,.archived-record-details dd,.archived-record-details dt,.member-pin-result-details small,.member-pin-hint,.member-pin-no-results,.table-note,.field>span,.receipt-review-header p,.receipt-review-details span,.transaction-history-entry span,.transaction-history-entry p,.transaction-history-target span,.transaction-history-target small,.transaction-history-lines article span,.auth-card>p,.auth-kicker,.brand-credit,.report-dialog-fields label,.environment small,.profile small){color:#CBD5E1}
+[data-theme="dark"] :is(.panel,.metric-card,.expiry-summary-card,.auth-card,.receipt-review-dialog,.alert-modal-dialog,.scanner-dialog,.item-dialog,.location-inventory-dialog,.transaction-processing-dialog,.report-dialog,.disposal-dialog,.archived-record,.member-pin-result,.revision-item-row,.receipt-line,.receipt-lines,.bulk-entry-panel,.bulk-preview-scroll,.transaction-history-lines article,.transaction-history-entry,.availability,.issue-available-now,.receipt-preview,.location-overview-row,.pwa-help,.pwa-update){box-shadow:0 2px 12px #06101f40}
+[data-theme="dark"] :is(input,select,textarea,.search-box,.searchable-select-trigger,.searchable-select-option,.archived-filter,.location-inventory-controls select,.report-dialog-fields .field select,.disposal-form .field input,.disposal-form .field select,.disposal-form .field textarea,.revision-item-row .field input,.revision-item-row .field select,.item-dialog .field input,.receipt-line .field input,.bulk-entry-panel textarea){background:#12263F;color:#fff;border-color:#294767}
+[data-theme="dark"] input::placeholder,[data-theme="dark"] textarea::placeholder{color:#9fb0c5}
+[data-theme="dark"] select option{background:#172F4D;color:#fff}
+[data-theme="dark"] input:focus-visible,[data-theme="dark"] select:focus-visible,[data-theme="dark"] textarea:focus-visible{outline-color:#73a9e8}
+[data-theme="dark"] :is(.button,.mobile-menu-toggle,.drawer-close,.scanner-close,.receipt-review-close,.alert-modal-close,.more,.search-box>button,.text-button){color:#CBD5E1}
+[data-theme="dark"] :is(.button.secondary,.mobile-menu-toggle,.drawer-close,.scanner-close,.receipt-review-close,.alert-modal-close){background:#172F4D;border-color:#294767}
+[data-theme="dark"] :is(.button.secondary,.mobile-menu-toggle,.drawer-close,.scanner-close,.receipt-review-close,.alert-modal-close):hover{background:#203F60;color:#fff}
+[data-theme="dark"] .button.primary{background:#245A98;color:#fff}
+[data-theme="dark"] .button.primary:hover{background:#3474B8}
+[data-theme="dark"] .table-wrap,[data-theme="dark"] .receipt-review-table-wrap,[data-theme="dark"] .bulk-preview-scroll,[data-theme="dark"] .location-inventory-table-wrap{border-color:#294767;background:#172F4D}
+[data-theme="dark"] :is(.table-wrap th,.receipt-review-table th,.bulk-preview th,.location-inventory-table th){background:#163A63;color:#CBD5E1}
+[data-theme="dark"] :is(.table-wrap td,.receipt-review-table td,.bulk-preview td,.location-inventory-table td){border-color:#294767;color:#E2E8F0}
+[data-theme="dark"] :is(.table-wrap tr:hover td,.expiry-row-clickable:hover,.data-row-clickable:hover,.location-overview-row:hover){background:#203F60}
+[data-theme="dark"] :is(.panel-heading,.receipt-review-header,.receipt-review-actions,.profile,.transaction-adjustment-form .form-submit){border-color:#294767}
+[data-theme="dark"] :is(.receipt-lines,.revision-items,.bulk-entry-panel,.adjustment-impact,.reversal-line-preview,.form-note,.info-banner,.availability,.issue-available-now,.transaction-history-entry,.transaction-history-lines article){background:#12263F;border-color:#294767}
+[data-theme="dark"] :is(.search-box>button,.toast>button):hover{background:#203F60}
+[data-theme="dark"] .searchable-select-option:hover,[data-theme="dark"] .searchable-select-option.selected{background:#245A98;color:#fff}
+[data-theme="dark"] :is(.expiry-link,.add-receipt-item){background:#172F4D;color:#CBD5E1;border-color:#294767}
+[data-theme="dark"] :is(.item-dialog>.panel-heading,.item-scanner-panel,.revision-item-row,.member-pin-result,.bulk-preview-scroll){background:#172F4D;border-color:#294767}
+[data-theme="dark"] .auth-error{background:#48252c;color:#fca5a5;border-color:#783a44}
+[data-theme="dark"] .rejection-note{background:#48252c;color:#fecaca;border-color:#a33b47}
+[data-theme="dark"] .rejection-note strong{color:#fca5a5}
+[data-theme="dark"] .declined{background:#48252c!important;color:#fca5a5!important;border-color:#783a44!important}
+[data-theme="dark"] .dispose-button{background:#48252c!important;color:#fca5a5!important;border-color:#783a44!important}
+[data-theme="dark"] .metric-icon.blue,[data-theme="dark"] .archived-record-icon{background:#163A63;color:#93c5fd}
+[data-theme="dark"] .metric-icon.green{background:#123c35;color:#86efac}
+[data-theme="dark"] .metric-icon.amber,[data-theme="dark"] .expiry-symbol{background:#493716;color:#fcd34d}
+[data-theme="dark"] .metric-icon.red{background:#48252c;color:#fca5a5}
+[data-theme="dark"] .expiry-date{background:#493716;color:#fcd34d}
+[data-theme="dark"] .expiry-date.expired{background:#48252c;color:#fca5a5}
+[data-theme="dark"] .inventory-status-tab{background:#172F4D;color:#CBD5E1;border-color:#294767}
+[data-theme="dark"] .inventory-status-tab:hover,[data-theme="dark"] .inventory-status-tab.selected{background:#245A98;color:#fff;border-color:#3474B8}
+[data-theme="dark"] :is(.amount-in,.green-text,.available-quantity){color:#86efac}
+[data-theme="dark"] :is(.amount-out,.blue-text,.product-filter-clear,.text-button,.expiry-link){color:#93c5fd}
+[data-theme="dark"] :is(.amber-text,.expiry-date,.expiry-summary-card.soon>strong){color:#fcd34d}
+[data-theme="dark"] :is(.red-text,.expiry-summary-card.expired>strong,.expired-quantity){color:#fca5a5}
+[data-theme="dark"] .balance-cell,[data-theme="dark"] .quantity{color:#fff}
+[data-theme="dark"] .metric-foot{border-color:#294767}
+[data-theme="dark"] .page-footer{border-color:#294767;color:#94a3b8}
+[data-theme="dark"] .page-footer b{color:#CBD5E1}
+[data-theme="dark"] .status-pill{background:#123c35;color:#86efac;border-color:#27634d}
+[data-theme="dark"] .fefo-tag{background:#163A63;color:#bfdbfe;border-color:#294767}
+[data-theme="dark"] .alert-modal-icon.request{background:#163A63;color:#93c5fd}
+[data-theme="dark"] .count-chip{background:#203F60;color:#E2E8F0}
+[data-theme="dark"] .level-track{background:#294767}
+[data-theme="dark"] :is(.badge.good,.inventory-status-badge.good){background:#123c35;color:#86efac}
+[data-theme="dark"] :is(.badge.warning,.badge.expired,.inventory-status-badge.expired){background:#493716;color:#fcd34d}
+[data-theme="dark"] :is(.badge.declined,.badge.error,.inventory-status-badge.disposed){background:#48252c;color:#fca5a5}
+[data-theme="dark"] :is(.movement-badge.received,.toast){background:#123c35;color:#86efac;border-color:#27634d}
+[data-theme="dark"] .movement-badge.issued{background:#163A63;color:#93c5fd}
+[data-theme="dark"] .toast.request{background:#163A63;color:#bfdbfe;border-color:#294767}
+[data-theme="dark"] .toast.warning{background:#493716;color:#fcd34d;border-color:#77591f}
+[data-theme="dark"] .toast.error{background:#48252c;color:#fca5a5;border-color:#783a44}
+[data-theme="dark"] :is(.green-text,.available-quantity,.status-pill .green-dot){color:#86efac}
+[data-theme="dark"] :is(.blue-text,.archived-record-icon,.item-symbol){color:#93c5fd}
+[data-theme="dark"] :is(.amber-text,.expiry-date){color:#fcd34d}
+[data-theme="dark"] .red-text{color:#fca5a5}
+[data-theme="dark"] .item-symbol{background:#163A63}
+[data-theme="dark"] .nav-count{color:#fff}
+[data-theme="dark"] .theme-toggle{color:#fcd34d}
+[data-theme="dark"] .pwa-install-button{background:#245A98;color:#fff}

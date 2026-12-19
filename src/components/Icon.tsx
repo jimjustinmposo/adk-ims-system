@@ -1,14 +1,14 @@
 import {
   Archive, AlertTriangle, Barcode, BarChart3, Bell, ChevronDown, ChevronRight, Pin,
   ClipboardCheck, Database, ExternalLink, Eye, Inbox, Info, LayoutDashboard,
-  LogOut, Menu, Package, PackageCheck, Plus, Search, Send, SquarePlus, Truck,
+  LogOut, Menu, Moon, Package, PackageCheck, Plus, Search, Send, SquarePlus, Sun, Truck,
   Trash2, Users, X, type LucideIcon,
 } from 'lucide-react'
 
 export type IconName =
   | 'dashboard' | 'items' | 'suppliers' | 'restock' | 'issue' | 'reports'
   | 'users' | 'audit' | 'approvals' | 'search' | 'add' | 'close'
-  | 'notifications' | 'scan' | 'logout' | 'info' | 'warning'
+  | 'notifications' | 'scan' | 'logout' | 'info' | 'warning' | 'moon' | 'sun'
   | 'chevron-down' | 'chevron-right' | 'external-link' | 'database'
   | 'box-check' | 'plus-box'
   | 'menu' | 'trash' | 'archive' | 'pin'
@@ -27,6 +27,8 @@ const icons: Record<IconName, LucideIcon> = {
   add: Plus,
   close: X,
   notifications: Bell,
+  moon: Moon,
+  sun: Sun,
   scan: Barcode,
   logout: LogOut,
   info: Info,

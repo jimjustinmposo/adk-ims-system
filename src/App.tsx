@@ -86,6 +86,7 @@ function isCloseItemNameMatch(left:string,right:string) {
 
 function App() {
   const localBypassEnabled = import.meta.env.DEV && new URLSearchParams(window.location.search).get('local-test') === '1'
+  const [theme, setTheme] = useState<'light'|'dark'>(()=>document.documentElement.dataset.theme==='dark'?'dark':'light')
   const [account, setAccount] = useState<Account | null>(null)
   const [setupRequired, setSetupRequired] = useState<boolean | null>(null)
   const [authReady, setAuthReady] = useState(localBypassEnabled)
@@ -205,6 +206,13 @@ function App() {
   const notificationAudio = useRef<AudioContext|null>(null)
   const scanAudio = useRef<HTMLAudioElement|null>(null)
   const [receiptReview, setReceiptReview] = useState<{supplier:string;receivedFrom:string;supplierBatch:string;receivingReference:string;batches:string[];lines:{name:string;code:string;unit:string;quantity:number;expiry:string}[]}|null>(null)
+
+  function toggleTheme() {
+    const nextTheme=theme==='dark'?'light':'dark'
+    document.documentElement.dataset.theme=nextTheme
+    try{window.localStorage.setItem('adk-ims-theme',nextTheme)}catch{}
+    setTheme(nextTheme)
+  }
 
   function beginSubmission(form:string) {
     if(submissionLocks.current.has(form))return false
@@ -1325,7 +1333,7 @@ function App() {
       <div className="sidebar-bottom"><div className="environment"><span className="green-dot"/><div><b>Local prototype</b><small>Saved in local D1</small></div></div><div className="profile"><div className="avatar">{account.displayName.slice(0,2).toUpperCase()}</div><div><b>{account.displayName}</b><small>{account.role}</small></div><button className="more" aria-label="Sign out" onClick={async()=>{await apiFetch('/api/auth/logout',{method:'POST'});setAccount(null);setReady(false)}}><Icon name="logout" size={19}/></button></div></div>
     </aside>
     <main className="main-area">
-      <header className="topbar"><button type="button" className="mobile-menu-toggle" aria-label="Open navigation menu" aria-expanded={mobileMenuOpen} aria-controls="workspace-navigation-drawer" onClick={()=>setMobileMenuOpen(open=>!open)}><Icon className="mobile-menu-toggle-icon" name="menu" size={19}/>{account.role==='ADMIN'&&pendingRequestCount>0&&<span className="nav-count">{pendingRequestCount>99?'99+':pendingRequestCount}</span>}</button><div className="crumb">Workspace <span>/</span> <b>{pageTitle[view]}</b></div><div className="top-actions"><span className="today-label">{fmtDate(today())}</span><button className="icon-button" aria-label="Notifications"><Icon name="notifications" size={20}/><i/></button><div className="avatar small-avatar">LU</div></div></header>
+      <header className="topbar"><button type="button" className="mobile-menu-toggle" aria-label="Open navigation menu" aria-expanded={mobileMenuOpen} aria-controls="workspace-navigation-drawer" onClick={()=>setMobileMenuOpen(open=>!open)}><Icon className="mobile-menu-toggle-icon" name="menu" size={19}/>{account.role==='ADMIN'&&pendingRequestCount>0&&<span className="nav-count">{pendingRequestCount>99?'99+':pendingRequestCount}</span>}</button><div className="crumb">Workspace <span>/</span> <b>{pageTitle[view]}</b></div><div className="top-actions"><span className="today-label">{fmtDate(today())}</span><button type="button" className="icon-button theme-toggle" aria-label={theme==='dark'?'Switch to light mode':'Switch to dark mode'} aria-pressed={theme==='dark'} title={theme==='dark'?'Switch to light mode':'Switch to dark mode'} onClick={toggleTheme}><Icon name={theme==='dark'?'sun':'moon'} size={20}/></button><div className="avatar small-avatar">LU</div></div></header>
       {mobileMenuOpen && <button type="button" className="mobile-menu-backdrop" aria-label="Close navigation menu" onClick={()=>setMobileMenuOpen(false)}/>}
       <section className="page-content">
         <div className="page-heading"><div><div className="eyebrow">INVENTORY MANAGEMENT <span>-</span> STOCKROOM A</div><h1>{pageTitle[view]}</h1><p>{view === 'dashboard' ? (account.role === 'MEMBER' ? 'Your pinned items, recent transactions, and personal activity.' : 'A clear view of what is on hand, moving, and nearing expiry.') : view === 'items' ? 'Your item master and current available quantities.' : view==='archived'?'Review archived items and Member accounts. Restore records with their original IDs and history intact.':view==='expired'?'Review expired batches and record auditable disposals.':view === 'restock' ? 'Record incoming goods and create a traceable stock batch.' : view === 'issue' ? 'Issue stock using earliest eligible expiry first.' : view==='approvals'?'Review pending requests or check the status of your submissions.':'Review movement history and export inventory data.'}</p></div><div className="heading-actions">{view === 'dashboard' && account.role === 'ADMIN' && <button className="button secondary" onClick={() => setView('reports')}><Icon name="external-link" size={15}/>&nbsp; View reports</button>}{view === 'items' && <button className="button primary" onClick={() => { setEditingItemId(null); setItemForm({code:'',name:'',unit:'',brand:'',minimum:'0',storeLocation:'',openingBalance:'0'}); setItemCodeStatus('idle'); openItemDialog() }}><Icon name="add" size={15}/>&nbsp; Add item</button>}{view === 'restock' && <span className="status-pill"><span className="green-dot"/>Receiving open</span>}{account.role==='ADMIN'&&<button type="button" className="icon-button notification-button" aria-label="Enable desktop notifications for new requests" title="Enable desktop notifications for new requests" onClick={()=>{if('Notification'in window)void Notification.requestPermission();else setMessage('Desktop notifications are not supported in this browser.')}}><Icon name="notifications" size={20}/>{pendingRequestCount>0&&<i/>}</button>}</div></div>
