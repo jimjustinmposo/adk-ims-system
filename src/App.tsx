@@ -921,11 +921,11 @@ function App() {
     const lines=text.split(/\r?\n/).map(line=>line.trim()).filter(Boolean)
     if(!lines.length)return []
     const analyzed=lines.map(source=>{
-      const datedMatch=source.match(/^(.+?)\s+-\s+(\d+)\s+-\s+(.+)$/)
+      const datedMatch=source.match(/^(.+?)\s*(?:-|,)\s*(\d+)\s*(?:-|,)\s*(.+)$/)
       const simpleMatch=source.match(/^(.*?)\s+(\S+)\s*$/)
       if(kind==='ISSUE'&&datedMatch)return{source,productId:'',quantity:datedMatch[2],suggestionId:'',suggestionIds:[],error:'Expiry dates are only used for stock receipts.'}
       const match=kind==='RECEIPT'&&datedMatch?datedMatch:simpleMatch
-      if(!match)return{source,productId:'',quantity:'',suggestionId:'',suggestionIds:[],error:kind==='RECEIPT'?'Use “item - quantity - expiry date”, for example Hotdog - 5 - 12.12.28, or “item quantity”.':'Use “item name quantity”, for example Hotdog 5.'}
+      if(!match)return{source,productId:'',quantity:'',suggestionId:'',suggestionIds:[],error:kind==='RECEIPT'?'Use “item,quantity,expiry date”, for example chicken mince,5,12.12.26, or “item quantity”.':'Use “item name quantity”, for example Hotdog 5.'}
       const rawName=match[1].trim(),rawQuantity=match[2].trim()
       const expiry=kind==='RECEIPT'&&datedMatch?parseBulkExpiry(datedMatch[3]):''
       if(kind==='RECEIPT'&&datedMatch&&!expiry)return{source,productId:'',quantity:rawQuantity,expiry:'',suggestionId:'',suggestionIds:[],error:'Enter a valid expiry date in MM.DD.YY format, such as 12.12.28.'}
@@ -1404,7 +1404,7 @@ function App() {
                     <section className="bulk-entry-panel" aria-label="AI-assisted bulk item entry">
                       <div className="bulk-entry-heading"><div><b>AI-assisted bulk entry</b><p>Paste an item and whole-number quantity per line. Optionally add an expiry date for receipts. Matching runs locally; nothing is saved during analysis.</p></div></div>
                       <label className="bulk-entry-label" htmlFor="receipt-bulk-entry">Paste receipt items</label>
-                      <textarea id="receipt-bulk-entry" rows={4} value={receiptBulkText} onChange={event=>{setReceiptBulkText(event.target.value);setReceiptBulkRows(null)}} placeholder={'Hotdog - 5 - 12.12.28\nChicken - 10 - 01.10.28\nSugar 10'} />
+                      <textarea id="receipt-bulk-entry" rows={4} value={receiptBulkText} onChange={event=>{setReceiptBulkText(event.target.value);setReceiptBulkRows(null)}} placeholder={'chicken mince,5,12.12.26\nChicken,10,01.10.28\nSugar 10'} />
                       <button type="button" className="button secondary" disabled={!receiptBulkText.trim()} onClick={()=>setReceiptBulkRows(analyzeBulkEntry(receiptBulkText,'RECEIPT'))}>Analyze</button>
                       {receiptBulkRows&&<BulkEntryPreview rows={receiptBulkRows} products={data.products} kind="RECEIPT" onChoose={(index,id)=>setReceiptBulkRows(current=>current?.map((row,rowIndex)=>rowIndex===index?{...row,productId:id,suggestionId:'',error:''}:row)??null)} onApply={()=>applyBulkRows(receiptBulkRows,'RECEIPT')} />}
                     </section>
