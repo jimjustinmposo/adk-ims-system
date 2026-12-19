@@ -10,7 +10,7 @@ type AdjustmentEffect = { batchId:number; quantity:number; direction:'IN'|'OUT' 
 type AdjustmentPlan = { sourceMovementId:number; before:number; after:number; effects:AdjustmentEffect[] }
 
 const app = new Hono<Env>().basePath('/api')
-const fail = (c: Context<Env>, status: 400|401|403|404|409|500, code: string, message: string) => c.json({error:{code,message}}, status)
+const fail = (c: Context<Env>, status: 400|401|403|404|409|429|500, code: string, message: string) => c.json({error:{code,message}}, status)
 const dateOnly = (v: unknown): v is string => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`))
 const stockBusinessDate = (at = new Date()) => new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Dubai',year:'numeric',month:'2-digit',day:'2-digit'}).format(at)
 const positiveInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0
@@ -71,6 +71,14 @@ async function findAdjustmentByKey(db:D1Database,key:string) {
 }
 const SESSION_COOKIE = 'stockroom_session'
 const SESSION_SECONDS = 60 * 60 * 8
+const LOGIN_LOCK_SECONDS = 60
+const LOGIN_LOCK_MESSAGE = 'Too many failed login attempts. Please try again in 60 seconds.'
+const IDLE_SESSION_MESSAGE = 'Your session has expired due to inactivity. Please log in again.'
+const DUMMY_PASSWORD_HASH = 'pbkdf2-sha256$100000$00000000000000000000000000000000$a450cc02bc0e9d6514cb1d4451979c311ede8b2d2ec01eaaa11aff37ba854094'
+async function loginLockResponse(c:Context<Env>,emailHash:string) {
+  const lock=await c.env.DB.prepare("SELECT CAST((julianday(locked_until)-julianday('now'))*86400+0.999 AS INTEGER) AS remaining FROM login_attempts WHERE email_hash=? AND locked_until IS NOT NULL AND datetime(locked_until)>datetime('now')").bind(emailHash).first<{remaining:number}>()
+  return lock ? c.json({error:{code:'LOGIN_LOCKED',message:LOGIN_LOCK_MESSAGE},retryAfterSeconds:Math.max(1,lock.remaining)},429) : null
+}
 // Workers Web Crypto rejects PBKDF2 iteration counts above its runtime limit.
 const PASSWORD_HASH_ITERATIONS = 100_000
 const toHex = (bytes: Uint8Array) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
@@ -127,19 +135,64 @@ app.post('/auth/setup', async c => {
 app.post('/auth/login',async c=>{
   const body=await getBody(c);if(!body)return fail(c,400,'INVALID_JSON','Request body must be valid JSON.')
   const email=text(body.email).toLowerCase(),password=typeof body.password==='string'?body.password:''
+  const emailHash=await sessionHash(email)
+  await c.env.DB.prepare("DELETE FROM login_attempts WHERE updated_at<datetime('now','-1 day') AND (locked_until IS NULL OR datetime(locked_until)<=datetime('now'))").run()
+  const initialLock=await loginLockResponse(c,emailHash)
+  if(initialLock)return initialLock
   const account=await c.env.DB.prepare('SELECT id,display_name,email,password_hash,role,active FROM access_accounts WHERE email=?').bind(email).first<Account>()
-  if(!account||account.active!==1||!await verifyPassword(password,account.password_hash))return fail(c,401,'INVALID_CREDENTIALS','Email or password is incorrect.')
+  const passwordMatches=await verifyPassword(password,account?.password_hash??DUMMY_PASSWORD_HASH)
+  if(!account||account.active!==1||!passwordMatches){
+    const attempt=await c.env.DB.prepare(`INSERT INTO login_attempts(email_hash,failed_attempts,updated_at) VALUES(?,1,CURRENT_TIMESTAMP)
+      ON CONFLICT(email_hash) DO UPDATE SET
+        failed_attempts=CASE WHEN login_attempts.locked_until IS NOT NULL AND datetime(login_attempts.locked_until)<=datetime('now') THEN 1 ELSE MIN(login_attempts.failed_attempts+1,5) END,
+        locked_until=CASE
+          WHEN login_attempts.locked_until IS NOT NULL AND datetime(login_attempts.locked_until)>datetime('now') THEN login_attempts.locked_until
+          WHEN login_attempts.locked_until IS NOT NULL AND datetime(login_attempts.locked_until)<=datetime('now') THEN NULL
+          WHEN login_attempts.failed_attempts>=4 THEN datetime('now','+60 seconds')
+          ELSE NULL END,
+        updated_at=CURRENT_TIMESTAMP
+      RETURNING failed_attempts,locked_until`).bind(emailHash).first<{failed_attempts:number;locked_until:string|null}>()
+    if(attempt?.locked_until){
+      const remaining=await c.env.DB.prepare("SELECT CAST((julianday(?)-julianday('now'))*86400+0.999 AS INTEGER) AS seconds").bind(attempt.locked_until).first<{seconds:number}>()
+      return c.json({error:{code:'LOGIN_LOCKED',message:LOGIN_LOCK_MESSAGE},retryAfterSeconds:Math.max(1,remaining?.seconds??LOGIN_LOCK_SECONDS)},429)
+    }
+    return fail(c,401,'INVALID_CREDENTIALS','Email or password is incorrect.')
+  }
   const token=crypto.randomUUID()+crypto.randomUUID()
-  await c.env.DB.prepare("INSERT INTO access_sessions(account_id,token_hash,expires_at) VALUES(?,?,datetime('now', '+8 hours'))").bind(account.id,await sessionHash(token)).run()
+  const tokenHash=await sessionHash(token)
+  const sessionWrites=await c.env.DB.batch([
+    c.env.DB.prepare("DELETE FROM login_attempts WHERE email_hash=? AND (locked_until IS NULL OR datetime(locked_until)<=datetime('now'))").bind(emailHash),
+    c.env.DB.prepare(`INSERT INTO access_sessions(account_id,token_hash,expires_at)
+      SELECT ?,?,datetime('now','+8 hours') WHERE NOT EXISTS (
+        SELECT 1 FROM login_attempts WHERE email_hash=? AND locked_until IS NOT NULL AND datetime(locked_until)>datetime('now')
+      )`).bind(account.id,tokenHash,emailHash),
+  ])
+  if(!sessionWrites[1].meta.changes){
+    const concurrentLock=await loginLockResponse(c,emailHash)
+    if(concurrentLock)return concurrentLock
+    return fail(c,500,'SESSION_CREATE_FAILED','Could not complete sign in. Please try again.')
+  }
   setCookie(c,SESSION_COOKIE,token,{httpOnly:true,secure:new URL(c.req.url).protocol==='https:',sameSite:'Strict',path:'/api',maxAge:SESSION_SECONDS})
   return c.json({account:{id:account.id,displayName:account.display_name,email:account.email,role:account.role}})
 })
 app.use('*',async(c,next)=>{
-  if(['/health','/auth/setup-status','/auth/setup','/auth/login'].includes(c.req.path))return next()
+  if(['/health','/auth/setup-status','/auth/setup','/auth/login','/auth/logout'].includes(c.req.path))return next()
   const token=getCookie(c,SESSION_COOKIE)
   if(!token)return fail(c,401,'AUTH_REQUIRED','Sign in to access this resource.')
-  const account=await c.env.DB.prepare("SELECT a.id,a.display_name,a.email,a.role,a.active FROM access_sessions s JOIN access_accounts a ON a.id=s.account_id WHERE s.token_hash=? AND s.revoked_at IS NULL AND datetime(s.expires_at)>datetime('now')").bind(await sessionHash(token)).first<Omit<Account,'password_hash'>>()
-  if(!account||account.active!==1)return fail(c,401,'AUTH_REQUIRED','Session expired. Sign in again.')
+  const tokenHash=await sessionHash(token)
+  const session=await c.env.DB.prepare('SELECT s.expires_at,s.revoked_at,a.id,a.display_name,a.email,a.role,a.active FROM access_sessions s JOIN access_accounts a ON a.id=s.account_id WHERE s.token_hash=?').bind(tokenHash).first<{expires_at:string;revoked_at:string|null;id:number;display_name:string;email:string;role:'ADMIN'|'MEMBER';active:number}>()
+  if(!session||session.revoked_at||session.active!==1)return fail(c,401,'AUTH_REQUIRED','Session expired. Sign in again.')
+  const stillValid=await c.env.DB.prepare("SELECT 1 AS valid WHERE datetime(?)>datetime('now')").bind(session.expires_at).first<{valid:number}>()
+  if(!stillValid){
+    await c.env.DB.prepare("UPDATE access_sessions SET revoked_at=CURRENT_TIMESTAMP WHERE token_hash=? AND revoked_at IS NULL AND datetime(expires_at)<=datetime('now')").bind(tokenHash).run()
+    return fail(c,401,'SESSION_EXPIRED',IDLE_SESSION_MESSAGE)
+  }
+  const account={id:session.id,display_name:session.display_name,email:session.email,role:session.role,active:session.active}
+  if(c.req.header('X-Session-Activity')==='1'){
+    const touched=await c.env.DB.prepare("UPDATE access_sessions SET expires_at=datetime('now','+8 hours'),last_seen_at=CURRENT_TIMESTAMP WHERE token_hash=? AND revoked_at IS NULL AND datetime(expires_at)>datetime('now')").bind(tokenHash).run()
+    if(!touched.meta.changes)return fail(c,401,'SESSION_EXPIRED',IDLE_SESSION_MESSAGE)
+    setCookie(c,SESSION_COOKIE,token,{httpOnly:true,secure:new URL(c.req.url).protocol==='https:',sameSite:'Strict',path:'/api',maxAge:SESSION_SECONDS})
+  }
   const adminOnlyGetPaths=['/api/auth/members','/api/audit-events','/api/disposals','/api/archived-records']
   if(c.req.method==='GET'&&adminOnlyGetPaths.includes(c.req.path)&&account.role!=='ADMIN')return fail(c,403,'ADMIN_REQUIRED','Only an Admin can access this resource.')
   if(c.req.method==='POST'&&['/items','/suppliers','/auth/members'].includes(c.req.path.replace('/api',''))&&account.role!=='ADMIN')return fail(c,403,'ADMIN_REQUIRED','Only an Admin can make this change.')
@@ -154,6 +207,7 @@ app.use('*',async(c,next)=>{
   await next()
 })
 app.get('/auth/me',c=>{const a=c.get('account') as Omit<Account,'password_hash'>;return c.json({account:{id:a.id,displayName:a.display_name,email:a.email,role:a.role}})})
+app.post('/auth/activity',c=>c.json({ok:true}))
 app.get('/member/pinned-items',async c=>{
   const actor=c.get('account')
   if(actor.role!=='MEMBER')return fail(c,403,'MEMBER_REQUIRED','Only Members can view pinned items.')

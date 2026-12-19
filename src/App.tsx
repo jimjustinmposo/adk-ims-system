@@ -36,6 +36,14 @@ const nav: { id: View; label: string; icon: IconName }[] = [
   { id: 'access', label: 'Access control', icon: 'users' },
 ]
 const pageTitle: Record<View, string> = { dashboard: 'Overview', items: 'Item catalogue', suppliers: 'Suppliers', restock: 'Receive stock', issue: 'Issue stock', reports: 'Stock reports', access: 'Create Member account', audit: 'Trail logs', approvals: 'Requests', expired: 'Expired Items', archived: 'Archived Records' }
+const IDLE_SESSION_MS = 8 * 60 * 60 * 1000
+const IDLE_SESSION_MESSAGE = 'Your session has expired due to inactivity. Please log in again.'
+const LAST_ACTIVITY_KEY = 'adk-ims-last-activity'
+const SESSION_EXPIRED_KEY = 'adk-ims-session-expired'
+type ApiRequestInit = RequestInit & { background?: boolean }
+const readClientValue = (key: string) => { try { return window.localStorage.getItem(key) } catch { return null } }
+const writeClientValue = (key: string, value: string) => { try { window.localStorage.setItem(key, value) } catch {} }
+const removeClientValue = (key: string) => { try { window.localStorage.removeItem(key) } catch {} }
 const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dubai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
 const fmtDate = (date: string | null | undefined) => {
   if (typeof date !== 'string' || !date.trim()) return '—'
@@ -91,14 +99,29 @@ function App() {
   const [account, setAccount] = useState<Account | null>(null)
   const [setupRequired, setSetupRequired] = useState<boolean | null>(null)
   const [authReady, setAuthReady] = useState(localBypassEnabled)
-  const apiFetch = (input: RequestInfo | URL, init: RequestInit = {}) => fetch(input, {
-    ...init,
-    headers: { ...Object.fromEntries(new Headers(init.headers).entries()), ...(localBypassEnabled ? { 'X-Local-Test-Role': 'ADMIN' } : {}) },
-  })
+  const apiFetch = async (input: RequestInfo | URL, init: ApiRequestInit = {}) => {
+    const { background = false, ...requestInit } = init
+    const headers = new Headers(requestInit.headers)
+    if (!background && !localBypassEnabled) headers.set('X-Session-Activity', '1')
+    if (localBypassEnabled) headers.set('X-Local-Test-Role', 'ADMIN')
+    const response = await fetch(input, { ...requestInit, headers })
+    if (response.status === 401 && account) {
+      const result = await response.clone().json().catch(() => null) as { error?: { code?: string } } | null
+      if (result?.error?.code === 'SESSION_EXPIRED') {
+        writeClientValue(SESSION_EXPIRED_KEY, '1')
+        setAccount(null)
+        setAuthError(IDLE_SESSION_MESSAGE)
+        setAuthReady(true)
+      }
+    }
+    return response
+  }
   const [authForm, setAuthForm] = useState({ displayName: '', email: '', password: '' })
   const [setupKey, setSetupKey] = useState('')
   const [authBusy, setAuthBusy] = useState(false)
   const [authError, setAuthError] = useState('')
+  const [loginLockoutDeadline, setLoginLockoutDeadline] = useState(0)
+  const [loginLockoutSeconds, setLoginLockoutSeconds] = useState(0)
   const [view, setView] = useState<View>('dashboard')
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [data, setData] = useState<InventoryData>({ products: [], batches: [], movements: [], suppliers: [] })
@@ -355,7 +378,7 @@ function App() {
     const background = options.background === true
     if (!background) setLoading(true)
     try {
-      const response = await apiFetch('/api/inventory')
+      const response = await apiFetch('/api/inventory', { background })
       if (!response.ok) throw new Error('Inventory service returned an error.')
       setData(await response.json() as InventoryData)
       setReady(true)
@@ -392,8 +415,8 @@ function App() {
       return null
     }
   }
-  async function loadRequests({notify=true}:{notify?:boolean}={}) {
-    const response=await apiFetch('/api/requests');const result=await response.json() as {requests?:typeof requests;error?:{message?:string}}
+  async function loadRequests({notify=true,background=false}:{notify?:boolean;background?:boolean}={}) {
+    const response=await apiFetch('/api/requests',{background});const result=await response.json() as {requests?:typeof requests;error?:{message?:string}}
     if(!response.ok)throw new Error(result.error?.message??'Could not load requests.')
     const next=result.requests??[],snapshot=requestSnapshot.current
     if(notify&&snapshot&&snapshot.accountId===account?.id&&account){
@@ -492,7 +515,7 @@ function App() {
   useEffect(() => {
     if (localBypassEnabled) {
       let active = true
-      void apiFetch('/api/auth/me').then(async response => {
+      void fetch('/api/auth/me', { headers: { 'X-Local-Test-Role': 'ADMIN' } }).then(async response => {
         if (!response.ok) throw new Error('Local test access is unavailable.')
         const result = await response.json() as { account: Account }
         if (active) setAccount(result.account)
@@ -503,14 +526,125 @@ function App() {
     }
     void (async () => {
       try {
-        const [status, me] = await Promise.all([apiFetch('/api/auth/setup-status'), apiFetch('/api/auth/me')])
+        const [status, me] = await Promise.all([fetch('/api/auth/setup-status'), fetch('/api/auth/me', { headers: { 'X-Session-Activity': '1' } })])
         const setup = await status.json() as { setupRequired: boolean }
         setSetupRequired(setup.setupRequired)
-        if (me.ok) setAccount((await me.json() as { account: Account }).account)
+        if (me.ok) {
+          setAccount((await me.json() as { account: Account }).account)
+          writeClientValue(LAST_ACTIVITY_KEY, String(Date.now()))
+          removeClientValue(SESSION_EXPIRED_KEY)
+        }
+        else {
+          const result = await me.json() as { error?: { code?: string } }
+          const lastActivity = Number(readClientValue(LAST_ACTIVITY_KEY))
+          const inactivityElapsed = Number.isFinite(lastActivity) && lastActivity > 0 && Date.now() - lastActivity >= IDLE_SESSION_MS
+          if (result.error?.code === 'SESSION_EXPIRED' || readClientValue(SESSION_EXPIRED_KEY) === '1' || inactivityElapsed) setAuthError(IDLE_SESSION_MESSAGE)
+        }
       } catch { setAuthError('Could not connect to the local account service.') }
       finally { setAuthReady(true) }
     })()
   }, [localBypassEnabled])
+  useEffect(() => {
+    if (!loginLockoutDeadline) return
+    const updateCountdown = () => {
+      const remaining = Math.max(0, Math.ceil((loginLockoutDeadline - Date.now()) / 1000))
+      setLoginLockoutSeconds(remaining)
+      if (remaining === 0) setLoginLockoutDeadline(0)
+    }
+    const timer = window.setInterval(updateCountdown, 1000)
+    return () => window.clearInterval(timer)
+  }, [loginLockoutDeadline])
+  useEffect(() => {
+    if (!account || localBypassEnabled) return
+    let lastActivity = Number(readClientValue(LAST_ACTIVITY_KEY))
+    if (!Number.isFinite(lastActivity) || lastActivity <= 0) {
+      lastActivity = Date.now()
+      writeClientValue(LAST_ACTIVITY_KEY, String(lastActivity))
+    }
+    let logoutTimer = 0
+    let touchTimer = 0
+    const activityChannel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('adk-ims-session-activity')
+    const latestActivity = () => {
+      const shared = Number(readClientValue(LAST_ACTIVITY_KEY))
+      if (Number.isFinite(shared) && shared > lastActivity) lastActivity = shared
+      return lastActivity
+    }
+    const expireIfIdle = () => {
+      const remaining = latestActivity() + IDLE_SESSION_MS - Date.now()
+      if (remaining > 0) {
+        logoutTimer = window.setTimeout(expireIfIdle, remaining)
+        return
+      }
+      writeClientValue(SESSION_EXPIRED_KEY, '1')
+      activityChannel?.postMessage({ type: 'expired' })
+      setAccount(null)
+      setAuthError(IDLE_SESSION_MESSAGE)
+      setAuthReady(true)
+      void fetch('/api/auth/logout', { method: 'POST' }).catch(() => undefined)
+    }
+    const scheduleLogout = () => {
+      window.clearTimeout(logoutTimer)
+      logoutTimer = window.setTimeout(expireIfIdle, Math.max(0, latestActivity() + IDLE_SESSION_MS - Date.now()))
+    }
+    const onUserActivity = () => {
+      lastActivity = Date.now()
+      writeClientValue(LAST_ACTIVITY_KEY, String(lastActivity))
+      activityChannel?.postMessage({ type: 'activity', timestamp: lastActivity })
+      scheduleLogout()
+      window.clearTimeout(touchTimer)
+      touchTimer = window.setTimeout(() => {
+        void fetch('/api/auth/activity', { method: 'POST', headers: { 'X-Session-Activity': '1' } }).then(async response => {
+          if (response.status !== 401) return
+          const result = await response.json().catch(() => null) as { error?: { code?: string } } | null
+          if (result?.error?.code === 'SESSION_EXPIRED') {
+            writeClientValue(SESSION_EXPIRED_KEY, '1')
+            setAccount(null)
+            setAuthError(IDLE_SESSION_MESSAGE)
+            setAuthReady(true)
+          }
+        }).catch(() => undefined)
+      }, 1000)
+    }
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === LAST_ACTIVITY_KEY && event.newValue) {
+        const shared = Number(event.newValue)
+        if (Number.isFinite(shared) && shared > lastActivity) {
+          lastActivity = shared
+          scheduleLogout()
+        }
+      } else if (event.key === SESSION_EXPIRED_KEY && event.newValue === '1') {
+        setAccount(null)
+        setAuthError(IDLE_SESSION_MESSAGE)
+        setAuthReady(true)
+      }
+    }
+    const onBroadcast = (event: MessageEvent<{ type?: string; timestamp?: number }>) => {
+      if (event.data.type === 'activity' && Number.isFinite(event.data.timestamp) && (event.data.timestamp ?? 0) > lastActivity) {
+        lastActivity = event.data.timestamp ?? lastActivity
+        scheduleLogout()
+      } else if (event.data.type === 'expired') {
+        setAccount(null)
+        setAuthError(IDLE_SESSION_MESSAGE)
+        setAuthReady(true)
+      }
+    }
+    const onVisibilityChange = () => { if (document.visibilityState === 'visible') expireIfIdle() }
+    const activityEvents: (keyof DocumentEventMap)[] = ['pointerdown', 'keydown', 'input', 'touchstart']
+    activityEvents.forEach(event => document.addEventListener(event, onUserActivity, true))
+    window.addEventListener('storage', onStorage)
+    activityChannel?.addEventListener('message', onBroadcast)
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    scheduleLogout()
+    return () => {
+      window.clearTimeout(logoutTimer)
+      window.clearTimeout(touchTimer)
+      activityEvents.forEach(event => document.removeEventListener(event, onUserActivity, true))
+      window.removeEventListener('storage', onStorage)
+      activityChannel?.removeEventListener('message', onBroadcast)
+      activityChannel?.close()
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
+  }, [account, localBypassEnabled])
   useEffect(() => () => {
     scanGeneration.current += 1
     scannerControls.current?.stop()
@@ -671,8 +805,8 @@ function App() {
   useEffect(() => {
     if(!account)return
     let active=true
-    const refresh=()=>{if(active&&document.visibilityState==='visible'){void loadRequests().catch(error=>setMessage(error instanceof Error?error.message:'Could not load requests.'));if(account.role==='MEMBER')void loadInventory({background:true})}}
-    void loadRequests({notify:false}).catch(error=>setMessage(error instanceof Error?error.message:'Could not load requests.'))
+    const refresh=()=>{if(active&&document.visibilityState==='visible'){void loadRequests({background:true}).catch(error=>setMessage(error instanceof Error?error.message:'Could not load requests.'));if(account.role==='MEMBER')void loadInventory({background:true})}}
+    void loadRequests({notify:false,background:true}).catch(error=>setMessage(error instanceof Error?error.message:'Could not load requests.'))
     const timer=window.setInterval(refresh,account.role==='MEMBER'?60*1000:5*60*1000)
     document.addEventListener('visibilitychange',refresh)
     return()=>{active=false;window.clearInterval(timer);document.removeEventListener('visibilitychange',refresh)}
@@ -705,12 +839,21 @@ function App() {
   const pendingRequestCount = requests.filter(request => request.status === 'PENDING').length
 
   async function submitAuth(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault(); setAuthBusy(true); setAuthError('')
+    event.preventDefault()
+    if (loginLockoutDeadline > Date.now()) return
+    setAuthBusy(true); setAuthError('')
     try {
       const response = await apiFetch(setupRequired ? '/api/auth/setup' : '/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json', ...(setupRequired ? { 'X-Admin-Setup-Key': setupKey } : {}) }, body: JSON.stringify(authForm) })
-      const result = await response.json() as { account?: Account; error?: { message?: string } }
+      const result = await response.json() as { account?: Account; error?: { code?: string; message?: string }; retryAfterSeconds?: number }
+      if (response.status === 429 && result.error?.code === 'LOGIN_LOCKED') {
+        const retryAfter = Math.max(1, result.retryAfterSeconds ?? 60)
+        setAuthError(result.error.message ?? 'Too many failed login attempts. Please try again in 60 seconds.')
+        setLoginLockoutSeconds(retryAfter)
+        setLoginLockoutDeadline(Date.now() + retryAfter * 1000)
+        return
+      }
       if (!response.ok || !result.account) throw new Error(result.error?.message ?? 'Could not sign in.')
-      setAccount(result.account); setSetupRequired(false); setAuthForm({ displayName: '', email: '', password: '' }); setSetupKey('')
+      setAccount(result.account); setSetupRequired(false); setAuthForm({ displayName: '', email: '', password: '' }); setSetupKey(''); setLoginLockoutSeconds(0); setLoginLockoutDeadline(0); writeClientValue(LAST_ACTIVITY_KEY, String(Date.now())); removeClientValue(SESSION_EXPIRED_KEY)
     } catch (error) { setAuthError(error instanceof Error ? error.message : 'Could not sign in.') }
     finally { setAuthBusy(false) }
   }
@@ -721,7 +864,7 @@ function App() {
   const authScreen = !authReady
     ? <main className="auth-shell"><section className="auth-card"><div className="brand-mark">S<span>+</span></div><p>{localBypassEnabled ? 'Connecting to local test access...' : 'Connecting to the local account service...'}</p>{authError && <div className="auth-error" role="alert">{authError}</div>}</section></main>
     : !account
-      ? <main className="auth-shell"><section className="auth-card"><div className="brand-mark">S<span>+</span></div><p className="auth-kicker">STOCKROOM - ADK IMS</p><h1>{setupRequired ? 'Set up your Admin account' : 'Sign in to Stockroom'}</h1><p>{setupRequired ? 'Create the first Admin account for this production database.' : 'Sign in to access ADK IMS inventory.'}</p>{authError && <div className="auth-error" role="alert">{authError}</div>}<form className="auth-form" onSubmit={submitAuth}>{setupRequired && <><label className="field"><span>One-time setup key</span><input type="password" autoComplete="off" required value={setupKey} onChange={e=>setSetupKey(e.target.value)}/></label><label className="field"><span>Display name</span><input autoComplete="name" required maxLength={120} value={authForm.displayName} onChange={e=>setAuthForm({...authForm,displayName:e.target.value})}/></label></>}<label className="field"><span>Email</span><input type="email" autoComplete="email" required maxLength={254} value={authForm.email} onChange={e=>setAuthForm({...authForm,email:e.target.value})}/></label><label className="field"><span>Password {setupRequired && '(6-128 characters)'}</span><input type="password" autoComplete={setupRequired?'new-password':'current-password'} required minLength={setupRequired?6:1} maxLength={128} value={authForm.password} onChange={e=>setAuthForm({...authForm,password:e.target.value})}/></label><button className="button primary auth-submit" disabled={authBusy}>{authBusy?'Please wait...':setupRequired?'Create Admin account':'Sign in'}</button></form><p className="auth-safety">Your setup key is temporary. Never reuse your Admin password elsewhere.</p></section></main>
+      ? <main className="auth-shell"><section className="auth-card"><div className="brand-mark">S<span>+</span></div><p className="auth-kicker">STOCKROOM - ADK IMS</p><h1>{setupRequired ? 'Set up your Admin account' : 'Sign in to Stockroom'}</h1><p>{setupRequired ? 'Create the first Admin account for this production database.' : 'Sign in to access ADK IMS inventory.'}</p>{authError && <div className="auth-error" role="alert">{authError}{loginLockoutSeconds>0&&<span className="login-lockout-countdown" aria-live="polite"> Time remaining: {loginLockoutSeconds} seconds.</span>}</div>}<form className="auth-form" onSubmit={submitAuth}>{setupRequired && <><label className="field"><span>One-time setup key</span><input type="password" autoComplete="off" required value={setupKey} onChange={e=>setSetupKey(e.target.value)}/></label><label className="field"><span>Display name</span><input autoComplete="name" required maxLength={120} value={authForm.displayName} onChange={e=>setAuthForm({...authForm,displayName:e.target.value})}/></label></>}<label className="field"><span>Email</span><input type="email" autoComplete="email" required maxLength={254} value={authForm.email} onChange={e=>setAuthForm({...authForm,email:e.target.value})}/></label><label className="field"><span>Password {setupRequired && '(6-128 characters)'}</span><input type="password" autoComplete={setupRequired?'new-password':'current-password'} required minLength={setupRequired?6:1} maxLength={128} value={authForm.password} onChange={e=>setAuthForm({...authForm,password:e.target.value})}/></label><button className="button primary auth-submit" disabled={authBusy||loginLockoutSeconds>0}>{authBusy?'Please wait...':loginLockoutSeconds>0?`Try again in ${loginLockoutSeconds}s`:setupRequired?'Create Admin account':'Sign in'}</button></form><p className="auth-safety">Your setup key is temporary. Never reuse your Admin password elsewhere.</p></section></main>
       : null
 
   const lowStock = totals.filter((item) => item.quantity <= item.minimum)
@@ -1334,7 +1477,7 @@ function App() {
       <div className="drawer-header"><div className="brand"><div className="brand-mark">S<span>+</span></div><div className="brand-copy"><strong>Stockroom <span className="brand-version">{__APP_VERSION__}</span></strong><small>INVENTORY CONTROL</small><span className="brand-credit">Developed by Jim Justin Poso</span></div></div><button type="button" className="drawer-close" aria-label="Close navigation menu" onClick={()=>setMobileMenuOpen(false)}><Icon name="close" size={18}/></button></div>
       <div className="workspace-label">WORKSPACE</div>
       <nav id="workspace-navigation" aria-label="Main navigation">{nav.filter(item => item.id !== 'approvals' && (account.role === 'ADMIN' || (item.id !== 'access' && item.id !== 'audit' && item.id !== 'reports'))).map((item) => <button key={item.id} className={`nav-item ${view === item.id ? 'active' : ''}`} onClick={() => { setView(item.id); setMobileMenuOpen(false); setFilter(''); if(account.role==='ADMIN'&&item.id==='access')void loadMembers().catch(error=>setMessage(error instanceof Error?error.message:'Could not load Member accounts.'));if(account.role==='ADMIN'&&item.id==='audit')void loadAuditEvents().catch(error=>setMessage(error instanceof Error?error.message:'Could not load trail logs.'));if(item.id==='approvals')void loadRequests().catch(error=>setMessage(error instanceof Error?error.message:'Could not load requests.')) }}><Icon className="nav-icon" name={item.icon} size={19}/>{item.label}{item.id === 'approvals' && account.role === 'ADMIN' && pendingRequestCount > 0 && <span className="nav-count" aria-label={`${pendingRequestCount} pending approvals`}>{pendingRequestCount > 99 ? '99+' : pendingRequestCount}</span>}{item.id === 'restock' && <span className="nav-dot"/>}</button>)}</nav>
-      <div className="sidebar-bottom"><div className="environment"><span className="green-dot"/><div><b>{isProductionEnvironment?'Production Environment':'Local prototype'}</b><small>{isProductionEnvironment?'Connected to Cloudflare D1':'Saved in local D1'}</small></div></div><div className="profile"><div className="avatar">{account.displayName.slice(0,2).toUpperCase()}</div><div><b>{account.displayName}</b><small>{account.role}</small></div><button className="more" aria-label="Sign out" onClick={async()=>{await apiFetch('/api/auth/logout',{method:'POST'});setAccount(null);setReady(false)}}><Icon name="logout" size={19}/></button></div></div>
+      <div className="sidebar-bottom"><div className="environment"><span className="green-dot"/><div><b>{isProductionEnvironment?'Production Environment':'Local prototype'}</b><small>{isProductionEnvironment?'Connected to Cloudflare D1':'Saved in local D1'}</small></div></div><div className="profile"><div className="avatar">{account.displayName.slice(0,2).toUpperCase()}</div><div><b>{account.displayName}</b><small>{account.role}</small></div><button className="more" aria-label="Sign out" onClick={async()=>{await apiFetch('/api/auth/logout',{method:'POST'});removeClientValue(LAST_ACTIVITY_KEY);removeClientValue(SESSION_EXPIRED_KEY);setAccount(null);setReady(false)}}><Icon name="logout" size={19}/></button></div></div>
     </aside>
     <main className="main-area">
       <header className="topbar"><button type="button" className="mobile-menu-toggle" aria-label="Open navigation menu" aria-expanded={mobileMenuOpen} aria-controls="workspace-navigation-drawer" onClick={()=>setMobileMenuOpen(open=>!open)}><Icon className="mobile-menu-toggle-icon" name="menu" size={19}/>{account.role==='ADMIN'&&pendingRequestCount>0&&<span className="nav-count">{pendingRequestCount>99?'99+':pendingRequestCount}</span>}</button><div className="crumb">Workspace <span>/</span> <b>{pageTitle[view]}</b></div><div className="top-actions"><span className="today-label">{fmtDate(today())}</span><button type="button" className="icon-button theme-toggle" aria-label={theme==='dark'?'Switch to light mode':'Switch to dark mode'} aria-pressed={theme==='dark'} title={theme==='dark'?'Switch to light mode':'Switch to dark mode'} onClick={toggleTheme}><Icon name={theme==='dark'?'sun':'moon'} size={20}/></button><div className="avatar small-avatar">LU</div></div></header>
